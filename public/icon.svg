@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="96" fill="#FFFFFF"/>
+  <rect x="18" y="18" width="476" height="476" rx="82" stroke="#0F2744" stroke-width="12" stroke-opacity="0.14"/>
+  <rect x="34" y="34" width="444" height="444" rx="68" stroke="#C8102E" stroke-width="6" stroke-opacity="0.22"/>
+  <text x="256" y="295" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-weight="900" font-size="290" fill="#C8102E">S</text>
+  <rect x="68" y="328" width="376" height="6" rx="3" fill="#111827"/>
+  <text x="256" y="395" text-anchor="middle" font-family="Cairo, 'Segoe UI', Tahoma, sans-serif" font-weight="800" font-size="68" fill="#111827">سليم للنقل</text>
+  <text x="256" y="446" text-anchor="middle" font-family="Cairo, 'Segoe UI', Tahoma, sans-serif" font-weight="700" font-size="36" fill="#C8102E">لخدمات النقل والطرود</text>
+</svg>

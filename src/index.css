@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'IBM Plex Sans Arabic', 'Cairo', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    direction: rtl;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Official Bordered Table Styling */
+.erp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.erp-table th {
+  background-color: #0F2744;
+  color: #F8FAFC;
+  font-weight: 600;
+  text-align: right;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid #1E3A5F;
+  white-space: nowrap;
+}
+
+.erp-table td {
+  padding: 0.5625rem 0.75rem;
+  border: 1px solid #CBD5E1;
+  color: #0F172A;
+  vertical-align: middle;
+}
+
+.erp-table tbody tr:nth-child(even) {
+  background-color: #F8FAFC;
+}
+
+.erp-table tbody tr:hover {
+  background-color: #EFF6FF;
+}
+
+.erp-table tfoot td,
+.erp-table tfoot th {
+  background-color: #E2E8F0;
+  color: #0F172A;
+  font-weight: 700;
+  border: 1px solid #94A3B8;
+  padding: 0.625rem 0.75rem;
+}
+
+/* Official Print Stylesheet (A4 Portrait / Landscape Support) */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-backdrop-reset {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .erp-table th {
+    background-color: #0F2744 !important;
+    color: #FFFFFF !important;
+  }
+
+  .print-page-break {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+}

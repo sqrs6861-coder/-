@@ -1,0 +1,8 @@
+{
+  "name": "سليم للنقل — نظام الإدارة والتشغيل والمحاسبة",
+  "description": "نظام متكامل لإدارة رحلات الركاب والطرود الداخلية وعهد السائقين والتسوية اليومية للفروع بعملات متعددة (YER / USD / SAR) مع العمل دون إنترنت أولاً.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,820 @@
+import React, {useMemo, useState} from 'react';
+import {
+  Building2,
+  Edit3,
+  FileSpreadsheet,
+  KeyRound,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {useErp} from '../context/ErpContext';
+import {
+  PERMISSION_LABELS,
+  REGULATORY_CONTROLS,
+  ROLE_DEFAULT_PERMISSIONS,
+  ROLE_LABELS,
+} from '../db/seedData';
+import type {PermissionKey, UserAccount, UserRole} from '../types/erp';
+import {
+  normalizeExcelString,
+  resolveBranchByInput,
+  type ExcelColumnDef,
+} from '../utils/excelImporter';
+import {exportTableToCsvRTL, exportTableToExcelRTL} from '../utils/exporters';
+import {formatDateTimeAr, generateId, todayISO} from '../utils/formatters';
+import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
+import {ExcelImportModal} from './ExcelImportModal';
+import {StatusTag} from './StatusBadge';
+import {StepHelpButton} from './StepHelp';
+
+const ALL_ROLES: UserRole[] = [
+  'hq_admin',
+  'exec_management',
+  'transport_manager',
+  'cargo_supervisor',
+  'branch_cashier',
+  'dispatch_clerk',
+  'inbound_clerk',
+  'data_entry',
+  'accountant',
+  'branch_manager',
+  'parcel_officer',
+  'clerk',
+  'auditor',
+];
+
+const ALL_PERMISSIONS = Object.keys(PERMISSION_LABELS) as PermissionKey[];
+
+function isCentralRole(role: UserRole): boolean {
+  return role === 'hq_admin' || role === 'exec_management' || role === 'accountant' || role === 'auditor';
+}
+
+function parseUserRoleInput(raw: string): UserRole {
+  const txt = raw.trim().toLowerCase();
+  if (txt.includes('hq_admin') || txt.includes('المدير العام') || txt.includes('المالك')) return 'hq_admin';
+  if (txt.includes('exec_management') || txt.includes('إدارة المركز') || txt.includes('كافة الفروع'))
+    return 'exec_management';
+  if (txt.includes('transport_manager') || txt.includes('حركة النقل')) return 'transport_manager';
+  if (txt.includes('cargo_supervisor') || txt.includes('حمولة') || txt.includes('تربيط')) return 'cargo_supervisor';
+  if (txt.includes('branch_cashier') || txt.includes('صندوق')) return 'branch_cashier';
+  if (txt.includes('dispatch_clerk') || txt.includes('رسائل صادر')) return 'dispatch_clerk';
+  if (txt.includes('inbound_clerk') || txt === 'وارد' || txt.includes('موظف الوارد')) return 'inbound_clerk';
+  if (txt.includes('data_entry') || txt.includes('إدخال بيانات')) return 'data_entry';
+  if (txt.includes('accountant') || txt.includes('محاسب')) return 'accountant';
+  if (txt.includes('parcel_officer') || txt.includes('صادر + وارد') || txt.includes('صادر ووارد'))
+    return 'parcel_officer';
+  if (txt.includes('branch_manager') || txt.includes('مكتب الفرع') || txt.includes('مسؤول') || txt.includes('مدير فرع'))
+    return 'branch_manager';
+  if (txt.includes('auditor') || txt.includes('مراقب') || txt.includes('مراجع')) return 'auditor';
+  return 'clerk';
+}
+
+export const UsersRolesView: React.FC = () => {
+  const {
+    users,
+    branches,
+    currentUser,
+    hasPermission,
+    saveUser,
+    deleteUser,
+    rebuildOrgDirectory,
+    notify,
+  } = useErp();
+
+  const canManageUsers = hasPermission('manage_users');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [branchFilter, setBranchFilter] = useState<string>('ALL_FILTER');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const [form, setForm] = useState({
+    username: '',
+    employeeCode: '',
+    fullName: '',
+    jobTitle: '',
+    department: '',
+    responsibilities: '',
+    phone: '',
+    password: INITIAL_ONBOARDING_PASSWORD,
+    role: 'parcel_officer' as UserRole,
+    assignedBranchId: branches[0]?.id || 'ALL',
+    permissions: ROLE_DEFAULT_PERMISSIONS.parcel_officer,
+    isActive: true,
+  });
+
+  const filteredUsers = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return users.filter((u) => {
+      if (branchFilter !== 'ALL_FILTER' && u.assignedBranchId !== branchFilter) return false;
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.employeeCode || '').toLowerCase().includes(q) ||
+        (u.jobTitle || '').toLowerCase().includes(q) ||
+        ROLE_LABELS[u.role].toLowerCase().includes(q)
+      );
+    });
+  }, [users, branchFilter, searchTerm]);
+
+  const openNewUser = () => {
+    setEditingId(null);
+    setForm({
+      username: '',
+      employeeCode: `EMP-${Math.floor(600 + Math.random() * 399)}`,
+      fullName: '',
+      jobTitle: '',
+      department: '',
+      responsibilities: '',
+      phone: '',
+      password: INITIAL_ONBOARDING_PASSWORD,
+      role: 'parcel_officer',
+      assignedBranchId: branches[1]?.id || branches[0]?.id || 'ALL',
+      permissions: [...ROLE_DEFAULT_PERMISSIONS.parcel_officer],
+      isActive: true,
+    });
+    setModalOpen(true);
+  };
+
+  const openEditUser = (u: UserAccount) => {
+    setEditingId(u.id);
+    setForm({
+      username: u.username,
+      employeeCode: u.employeeCode || '',
+      fullName: u.fullName,
+      jobTitle: u.jobTitle || '',
+      department: u.department || '',
+      responsibilities: u.responsibilities || '',
+      phone: u.phone,
+      password: '',
+      role: u.role,
+      assignedBranchId: u.assignedBranchId,
+      permissions: [...u.permissions],
+      isActive: u.isActive,
+    });
+    setModalOpen(true);
+  };
+
+  const handleRoleChange = (role: UserRole) => {
+    setForm({
+      ...form,
+      role,
+      permissions: [...ROLE_DEFAULT_PERMISSIONS[role]],
+      assignedBranchId: isCentralRole(role) ? 'ALL' : form.assignedBranchId === 'ALL' ? branches[0]?.id || 'br-mrb-hq' : form.assignedBranchId,
+    });
+  };
+
+  const togglePermission = (perm: PermissionKey) => {
+    setForm((prev) => ({
+      ...prev,
+      permissions: prev.permissions.includes(perm)
+        ? prev.permissions.filter((p) => p !== perm)
+        : [...prev.permissions, perm],
+    }));
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.fullName.trim() || !form.username.trim()) {
+      notify('يرجى إدخال الاسم الكامل واسم الدخول', 'warning');
+      return;
+    }
+    if (!editingId && !form.password.trim()) {
+      notify('يرجى إدخال كلمة المرور الأولية للحساب الجديد', 'warning');
+      return;
+    }
+    const existing = editingId ? users.find((u) => u.id === editingId) : undefined;
+    const record: UserAccount = {
+      id: existing?.id || generateId('USR'),
+      staffId: existing?.staffId,
+      username: form.username.trim(),
+      employeeCode: form.employeeCode.trim() || existing?.employeeCode,
+      fullName: form.fullName.trim(),
+      jobTitle: form.jobTitle.trim() || ROLE_LABELS[form.role],
+      department: form.department.trim() || existing?.department,
+      responsibilities: form.responsibilities.trim() || existing?.responsibilities,
+      phone: form.phone.trim(),
+      pinCode: form.password.trim(),
+      passwordHash: existing?.passwordHash,
+      mustChangePassword: existing?.mustChangePassword,
+      role: form.role,
+      assignedBranchId: form.assignedBranchId,
+      permissions: form.permissions,
+      isActive: form.isActive,
+      lastLoginAt: existing?.lastLoginAt,
+      updatedAt: new Date().toISOString(),
+    };
+    await saveUser(record);
+    setModalOpen(false);
+  };
+
+  const handleResetPasswordToDefault = async (u: UserAccount) => {
+    await saveUser(
+      {
+        ...u,
+        pinCode: INITIAL_ONBOARDING_PASSWORD,
+        passwordHash: hashUserPassword(u.id, INITIAL_ONBOARDING_PASSWORD),
+        mustChangePassword: true,
+      },
+      true
+    );
+    notify(`تمت إعادة تعيين كلمة مرور (${u.fullName}) إلى 12345 بنجاح`);
+  };
+
+  const handleToggleActive = async (u: UserAccount) => {
+    if (u.id === currentUser.id) {
+      notify('لا يمكن إيقاف الحساب النشط حالياً', 'warning');
+      return;
+    }
+    await saveUser(
+      {
+        ...u,
+        isActive: !u.isActive,
+      },
+      true
+    );
+    notify(!u.isActive ? `تم تنشيط حساب ${u.fullName}` : `تم إيقاف حساب ${u.fullName}`);
+  };
+
+  const handleExportExcel = async () => {
+    await exportTableToExcelRTL(
+      `حسابات-الموظفين-والصلاحيات-سليم-${todayISO()}.xlsx`,
+      'المستخدمون والصلاحيات',
+      ['الرقم الوظيفي', 'اسم الدخول', 'الاسم الكامل', 'المسمى الوظيفي', 'الدور المعتمد', 'الفرع', 'عدد الصلاحيات', 'حالة كلمة المرور', 'الحالة'],
+      filteredUsers.map((u) => [
+        u.employeeCode || '—',
+        u.username,
+        u.fullName,
+        u.jobTitle || ROLE_LABELS[u.role],
+        ROLE_LABELS[u.role],
+        u.assignedBranchId === 'ALL'
+          ? 'الإدارة العامة والمركز الرئيسي (كافة الفروع)'
+          : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId,
+        u.permissions.length,
+        u.mustChangePassword ? 'افتراضية (12345)' : 'مخصصة ومؤمّنة',
+        u.isActive ? 'نشط' : 'موقوف',
+      ]),
+      {
+        totalRows: [
+          [
+            'الإجمالي',
+            `${filteredUsers.length} حساب`,
+            '',
+            '',
+            `نشط: ${filteredUsers.filter((u) => u.isActive).length}`,
+            `موقوف: ${filteredUsers.filter((u) => !u.isActive).length}`,
+            filteredUsers.reduce((s, u) => s + u.permissions.length, 0),
+            `افتراضية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
+            '',
+          ],
+        ],
+      }
+    );
+    notify('تم تصدير جدول المستخدمين والصلاحيات إلى Excel');
+  };
+
+  const handleExportCsv = () => {
+    exportTableToCsvRTL(
+      `حسابات-الموظفين-والصلاحيات-سليم-${todayISO()}.csv`,
+      ['الرقم الوظيفي', 'اسم الدخول', 'الاسم الكامل', 'المسمى الوظيفي', 'الدور المعتمد', 'الفرع', 'عدد الصلاحيات', 'حالة كلمة المرور', 'الحالة'],
+      filteredUsers.map((u) => [
+        u.employeeCode || '—',
+        u.username,
+        u.fullName,
+        u.jobTitle || ROLE_LABELS[u.role],
+        ROLE_LABELS[u.role],
+        u.assignedBranchId === 'ALL'
+          ? 'الإدارة العامة والمركز الرئيسي (كافة الفروع)'
+          : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId,
+        u.permissions.length,
+        u.mustChangePassword ? 'افتراضية (12345)' : 'مخصصة ومؤمّنة',
+        u.isActive ? 'نشط' : 'موقوف',
+      ]),
+      [
+        [
+          'الإجمالي',
+          `${filteredUsers.length} حساب`,
+          '',
+          '',
+          `نشط: ${filteredUsers.filter((u) => u.isActive).length}`,
+          `موقوف: ${filteredUsers.filter((u) => !u.isActive).length}`,
+          filteredUsers.reduce((s, u) => s + u.permissions.length, 0),
+          `افتراضية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
+          '',
+        ],
+      ]
+    );
+    notify('تم تصدير جدول المستخدمين والصلاحيات إلى CSV');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="font-display font-bold text-xl text-[#0F2744]">
+            إدارة الهيكل الإداري وحسابات الدخول والصلاحيات
+          </h1>
+          <p className="text-xs text-slate-600 mt-0.5">
+            تنظيم حسابات القيادة والفروع والرقابة والفصل بين المهام وضبط كلمات المرور وصلاحيات الوصول وفق المرجعية الإدارية المعتمدة.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <StepHelpButton guideKey="users" label="تعليمات الخطوات" />
+          <button
+            type="button"
+            onClick={() => void handleExportExcel()}
+            className="px-3 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F2744]" />
+            <span>تصدير Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="px-3 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            <span>تصدير CSV</span>
+          </button>
+          {canManageUsers && (
+            <>
+              <button
+                type="button"
+                onClick={() => void rebuildOrgDirectory()}
+                className="px-3 py-2 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0F2744] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>تحديث الهيكل المعتمد (17 موظفاً)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportOpen(true)}
+                className="px-3.5 py-2 rounded-md border border-[#1D4ED8] bg-blue-50 hover:bg-blue-100 text-[#0F2744] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-4 h-4 text-[#1D4ED8]" />
+                <span>استيراد من Excel</span>
+              </button>
+              <button
+                onClick={openNewUser}
+                className="px-4 py-2 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة مستخدم جديد</span>
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Binding Regulatory Controls Banner */}
+      <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+        <div className="flex items-center gap-2 font-display font-bold text-sm text-[#0F2744]">
+          <ShieldCheck className="w-4 h-4 text-[#1D4ED8]" />
+          <span>الضوابط النظامية والرقابية الملزمة المطبقة في النظام</span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          {REGULATORY_CONTROLS.map((ctrl) => (
+            <div key={ctrl.title} className="bg-white border border-slate-200 rounded-md p-3 space-y-1">
+              <div className="font-bold text-xs text-[#0F2744]">{ctrl.title}</div>
+              <p className="text-[11px] text-slate-600 leading-relaxed">{ctrl.description}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Branch & Search Filters */}
+      <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Building2 className="w-4 h-4 text-[#1D4ED8]" />
+          <span className="font-semibold text-slate-700">تصفية حسب النطاق / الفرع:</span>
+          <select
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="h-9 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800"
+          >
+            <option value="ALL_FILTER">كل الحسابات ({users.length})</option>
+            <option value="ALL">القيادة والإدارة المركزية (كافة الفروع)</option>
+            {branches.map((br) => (
+              <option key={br.id} value={br.id}>
+                {br.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="ابحث بالاسم، اسم الدخول، الرقم الوظيفي، أو المسمى..."
+          className="h-9 w-full sm:w-72 rounded border border-slate-300 px-3 text-xs"
+        />
+      </div>
+
+      {/* Users Table */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th>الرقم الوظيفي / الدخول</th>
+                <th>الاسم والمسمى والمهام</th>
+                <th>الدور الوظيفي</th>
+                <th>نطاق الفرع</th>
+                <th>الصلاحيات</th>
+                <th>أمان كلمة المرور</th>
+                <th>آخر دخول</th>
+                <th>الحالة</th>
+                <th>إجراءات</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredUsers.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="text-center py-8 text-slate-500">
+                    لا توجد حسابات مطابقة للبحث أو التصفية.
+                  </td>
+                </tr>
+              ) : (
+                filteredUsers.map((u) => {
+                  const branchLabel =
+                    u.assignedBranchId === 'ALL'
+                      ? 'الإدارة العامة والمركز الرئيسي (كافة الفروع)'
+                      : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId;
+                  const isMe = u.id === currentUser.id;
+                  return (
+                    <tr key={u.id} className={isMe ? '!bg-blue-50/80' : ''}>
+                      <td>
+                        <div className="font-mono-num font-bold text-[#0F2744]">{u.employeeCode || '—'}</div>
+                        <div className="font-mono-num text-[11px] text-[#1D4ED8] font-semibold">{u.username}</div>
+                      </td>
+                      <td className="max-w-xs">
+                        <div className="font-bold text-slate-900">
+                          {u.fullName} {isMe && <span className="text-[10px] text-[#1D4ED8]">(أنت)</span>}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-700">
+                          {u.jobTitle || ROLE_LABELS[u.role]}
+                        </div>
+                        {u.responsibilities && (
+                          <div className="text-[10px] text-slate-500 line-clamp-2 mt-0.5">{u.responsibilities}</div>
+                        )}
+                      </td>
+                      <td>
+                        <StatusTag
+                          label={ROLE_LABELS[u.role]}
+                          tone={
+                            u.role === 'hq_admin' || u.role === 'exec_management'
+                              ? 'navy'
+                              : u.role === 'accountant' || u.role === 'branch_manager'
+                              ? 'blue'
+                              : 'slate'
+                          }
+                        />
+                      </td>
+                      <td className="text-xs font-semibold">{branchLabel}</td>
+                      <td className="font-mono-num font-bold">
+                        {u.permissions.length} / {ALL_PERMISSIONS.length}
+                      </td>
+                      <td className="text-xs">
+                        <div className="inline-flex items-center gap-1 font-mono-num text-slate-700">
+                          <KeyRound className="w-3 h-3 shrink-0" />
+                          <span>•••••</span>
+                        </div>
+                        <div className="mt-0.5">
+                          {u.mustChangePassword ? (
+                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                              افتراضية (12345)
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-semibold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                              مؤمّنة ومحدّثة
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="font-mono-num text-xs">
+                        {u.lastLoginAt ? formatDateTimeAr(u.lastLoginAt) : '—'}
+                      </td>
+                      <td>
+                        <StatusTag
+                          label={u.isActive ? 'نشط' : 'موقوف'}
+                          tone={u.isActive ? 'blue' : 'crimson'}
+                        />
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1">
+                          {canManageUsers && (
+                            <>
+                              <button
+                                onClick={() => openEditUser(u)}
+                                title="تعديل الحساب والصلاحيات وكلمة المرور"
+                                className="p-1.5 rounded border border-slate-200 hover:bg-slate-100 text-slate-700"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => void handleResetPasswordToDefault(u)}
+                                title="إعادة تعيين كلمة المرور إلى 12345"
+                                className="px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold whitespace-nowrap"
+                              >
+                                تصفير المرور
+                              </button>
+                              {!isMe && (
+                                <>
+                                  <button
+                                    onClick={() => void handleToggleActive(u)}
+                                    className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-semibold whitespace-nowrap"
+                                  >
+                                    {u.isActive ? 'إيقاف' : 'تفعيل'}
+                                  </button>
+                                  <button
+                                    onClick={() => void deleteUser(u.id)}
+                                    title="حذف المستخدم"
+                                    className="p-1.5 rounded border border-slate-200 hover:bg-red-50 text-red-700"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+            {filteredUsers.length > 0 && (
+              <tfoot>
+                <tr>
+                  <td colSpan={4}>إجمالي حسابات النظام المعروضة ({filteredUsers.length} موظف)</td>
+                  <td className="font-mono-num">
+                    نشط: {filteredUsers.filter((u) => u.isActive).length} · موقوف: {filteredUsers.filter((u) => !u.isActive).length}
+                  </td>
+                  <td colSpan={4} className="font-mono-num">
+                    تستخدم الافتراضية: {filteredUsers.filter((u) => u.mustChangePassword).length} · مخصصة:{' '}
+                    {filteredUsers.filter((u) => !u.mustChangePassword).length}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+
+      {/* Add / Edit User & Permissions Modal */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSave(e)}
+            className="bg-white border border-slate-300 rounded-xl max-w-2xl w-full overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+          >
+            <div className="bg-[#0F2744] text-white px-5 py-3.5 flex items-center justify-between shrink-0">
+              <h3 className="font-display font-bold text-base">
+                {editingId ? 'تعديل حساب الموظف وصلاحياته وكلمة المرور' : 'إنشاء حساب موظف وصلاحيات جديدة'}
+              </h3>
+              <div className="flex items-center gap-2">
+                <StepHelpButton guideKey="user_modal" variant="dark" />
+                <button type="button" onClick={() => setModalOpen(false)} className="p-1 rounded hover:bg-white/10">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">الاسم الكامل *</label>
+                  <input
+                    type="text"
+                    required
+                    value={form.fullName}
+                    onChange={(e) => setForm({...form, fullName: e.target.value})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">اسم الدخول (Username) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={form.username}
+                    onChange={(e) => setForm({...form, username: e.target.value})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">الرقم الوظيفي</label>
+                  <input
+                    type="text"
+                    value={form.employeeCode}
+                    onChange={(e) => setForm({...form, employeeCode: e.target.value})}
+                    placeholder="مثال: EMP-101"
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">رقم الهاتف</label>
+                  <input
+                    type="text"
+                    value={form.phone}
+                    onChange={(e) => setForm({...form, phone: e.target.value})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">المسمى الوظيفي الرسمي</label>
+                  <input
+                    type="text"
+                    value={form.jobTitle}
+                    onChange={(e) => setForm({...form, jobTitle: e.target.value})}
+                    placeholder="مثال: رسائل صادر / مكتب الفرع"
+                    className="w-full h-9 rounded border border-slate-300 px-2.5"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {editingId ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء)' : 'كلمة المرور الأولية *'}
+                  </label>
+                  <input
+                    type="text"
+                    required={!editingId}
+                    value={form.password}
+                    onChange={(e) => setForm({...form, password: e.target.value})}
+                    placeholder={editingId ? 'اتركه فارغاً لعدم التغيير' : '12345'}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">الدور والصلاحية</label>
+                  <select
+                    value={form.role}
+                    onChange={(e) => handleRoleChange(e.target.value as UserRole)}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5"
+                  >
+                    {ALL_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">الفرع المخصص</label>
+                  <select
+                    value={form.assignedBranchId}
+                    onChange={(e) => setForm({...form, assignedBranchId: e.target.value})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5"
+                  >
+                    <option value="ALL">كافة الفروع (صلاحية مركزية)</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">المهام والصلاحيات المعتمدة</label>
+                  <textarea
+                    rows={2}
+                    value={form.responsibilities}
+                    onChange={(e) => setForm({...form, responsibilities: e.target.value})}
+                    className="w-full rounded border border-slate-300 p-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* Granular Permissions Checklist */}
+              <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 space-y-2">
+                <div className="font-display font-bold text-xs text-[#0F2744]">
+                  مصفوفة الصلاحيات التفصيلية ({form.permissions.length} محددة)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {ALL_PERMISSIONS.map((perm) => (
+                    <label
+                      key={perm}
+                      className="flex items-center gap-2 bg-white border border-slate-200 rounded px-2.5 py-2 cursor-pointer hover:border-blue-300"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.permissions.includes(perm)}
+                        onChange={() => togglePermission(perm)}
+                      />
+                      <span className="font-medium text-slate-800">{PERMISSION_LABELS[perm]}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={form.isActive}
+                    onChange={(e) => setForm({...form, isActive: e.target.checked})}
+                  />
+                  <span>الحساب نشط ومسموح له بالدخول</span>
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="px-4 py-2 rounded-md border border-slate-300 text-xs font-semibold"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-md bg-[#0F2744] text-white text-xs font-semibold"
+                  >
+                    حفظ الحساب والصلاحيات
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Excel Import Modal */}
+      <ExcelImportModal<UserAccount>
+        isOpen={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="استيراد حسابات الموظفين والصلاحيات من Excel"
+        subtitle="ارفع قائمة الموظفين لإنشاء حساباتهم بكلمة المرور الأولية 12345 وتحديد الدور والفرع تلقائياً"
+        templateFilename="نموذج-استيراد-الموظفين-والحسابات.xlsx"
+        templateSheetName="المستخدمون"
+        columns={[
+          {key: 'employeeCode', label: 'الرقم الوظيفي', aliases: ['code', 'الكود'], example: 'EMP-601'},
+          {key: 'username', label: 'اسم الدخول', aliases: ['username', 'المستخدم'], required: true, example: 'salim_clerk2'},
+          {key: 'fullName', label: 'الاسم الكامل', aliases: ['الاسم', 'full name'], required: true, example: 'سالم محمد العولقي'},
+          {key: 'jobTitle', label: 'المسمى الوظيفي', aliases: ['الوظيفة', 'job'], example: 'صادر + وارد'},
+          {key: 'phone', label: 'رقم الهاتف', aliases: ['الهاتف', 'phone'], example: '777888999'},
+          {key: 'pinCode', label: 'كلمة المرور', aliases: ['رمز pin', 'pin'], example: INITIAL_ONBOARDING_PASSWORD},
+          {key: 'role', label: 'الدور الوظيفي', aliases: ['الدور', 'role'], example: 'صادر + وارد'},
+          {key: 'branch', label: 'الفرع', aliases: ['نطاق الفرع', 'branch'], example: branches[1]?.name || 'فرع عدن'},
+        ] satisfies ExcelColumnDef[]}
+        previewHeaders={['الرقم الوظيفي', 'اسم الدخول', 'الاسم الكامل', 'الدور الوظيفي', 'الفرع', 'الصلاحيات']}
+        renderPreviewCells={(u) => [
+          u.employeeCode || '—',
+          u.username,
+          u.fullName,
+          ROLE_LABELS[u.role],
+          u.assignedBranchId === 'ALL'
+            ? 'كافة الفروع'
+            : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId,
+          `${u.permissions.length} صلاحية`,
+        ]}
+        parseRow={(cells, rowIndex) => {
+          const username = normalizeExcelString(cells.username);
+          const fullName = normalizeExcelString(cells.fullName);
+          if (!username || !fullName) {
+            return {errors: ['اسم الدخول والاسم الكامل مطلوبان']};
+          }
+          const role = parseUserRoleInput(normalizeExcelString(cells.role));
+          const rawBr = normalizeExcelString(cells.branch);
+          const br =
+            !rawBr || rawBr.includes('كافه') || rawBr.toUpperCase() === 'ALL'
+              ? null
+              : resolveBranchByInput(rawBr, branches);
+          const assignedBranchId = isCentralRole(role)
+            ? br?.id || 'ALL'
+            : br?.id || branches[0]?.id || 'ALL';
+          const rawPass = normalizeExcelString(cells.pinCode) || INITIAL_ONBOARDING_PASSWORD;
+          const jobTitle = normalizeExcelString(cells.jobTitle) || ROLE_LABELS[role];
+
+          return {
+            errors: [],
+            record: {
+              id: generateId('USR'),
+              username,
+              employeeCode: normalizeExcelString(cells.employeeCode) || `EMP-${600 + rowIndex}`,
+              fullName,
+              jobTitle,
+              phone: normalizeExcelString(cells.phone) || '',
+              pinCode: rawPass,
+              mustChangePassword: rawPass === INITIAL_ONBOARDING_PASSWORD,
+              role,
+              assignedBranchId,
+              permissions: [...ROLE_DEFAULT_PERMISSIONS[role]],
+              isActive: true,
+              updatedAt: new Date().toISOString(),
+            },
+          };
+        }}
+        onConfirmImport={async (records) => {
+          for (const rec of records) {
+            await saveUser(rec, true);
+          }
+          notify(`تم استيراد ${records.length} حساب موظف بنجاح من ملف Excel`);
+        }}
+      />
+    </div>
+  );
+};

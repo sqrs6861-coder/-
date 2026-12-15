@@ -1,0 +1,81 @@
+{
+  "version": 1796893815408,
+  "lastSyncedAt": "2026-12-15T16:42:22.130Z",
+  "collections": {
+    "users": [
+      {
+        "id": "usr-ziyad-mrb",
+        "username": "ziyad",
+        "employeeCode": "EMP-103",
+        "staffId": "emp-ziyad-mrb",
+        "fullName": "زياد",
+        "jobTitle": "مكتب الفرع والواتس والركاب وصندوق الفرع",
+        "department": "فرع مأرب",
+        "responsibilities": "إدارة شؤون مكتب فرع مأرب، متابعة التواصل والاستفسارات عبر الواتساب، تنظيم بيانات وحجوزات الركاب، وإدارة صندوق الفرع اليومي واستلام المبالغ النقدية وإصدار السندات مع التوريد والمطابقة اليومية أمام المحاسبة والإدارة ضماناً للفصل الرقابي.",
+        "phone": "777410103",
+        "pinCode": "",
+        "passwordHash": "3d46c06e0514f2ca679e241d8c4ec2f575899b53456ebc2a84c5d07f0381817f",
+        "mustChangePassword": true,
+        "role": "branch_cashier",
+        "assignedBranchId": "br-mrb-hq",
+        "permissions": [
+          "view_dashboard",
+          "view_daily_report",
+          "view_reports",
+          "view_search",
+          "manage_trips",
+          "manage_parcels",
+          "manage_custody",
+          "manage_settlements",
+          "manage_accounting",
+          "export_print"
+        ],
+        "isActive": true,
+        "updatedAt": "2026-12-11T23:53:08.754Z",
+        "lastLoginAt": "2026-12-11T23:53:08.564Z",
+        "syncedAt": "2026-12-11T23:41:07.862Z"
+      },
+      {
+        "id": "usr-salim-gm",
+        "username": "salim",
+        "employeeCode": "EMP-001",
+        "staffId": "emp-salim-gm",
+        "fullName": "سليم البحري",
+        "jobTitle": "المدير العام والمالك",
+        "department": "الإدارة العامة والمركز الرئيسي",
+        "responsibilities": "المرجعية العليا للمنشأة؛ اعتماد السياسات العامة والخطط التوسعية والموازنات والقرارات الاستثمارية الكبرى، تعيين القيادات وتحديد الصلاحيات العليا، والرقابة العامة على الأداء.",
+        "phone": "777410001",
+        "pinCode": "",
+        "passwordHash": "c601067a390cb9a8d82cf685cfa907ac869b89e677dadb24eb46570fa7477e4c",
+        "mustChangePassword": true,
+        "role": "hq_admin",
+        "assignedBranchId": "ALL",
+        "permissions": [
+          "view_dashboard",
+          "view_daily_report",
+          "view_reports",
+          "view_search",
+          "manage_trips",
+          "manage_parcels",
+          "manage_custody",
+          "close_custody",
+          "manage_settlements",
+          "approve_settlements",
+          "manage_accounting",
+          "manage_branches",
+          "manage_hr_contracts",
+          "manage_violations",
+          "manage_users",
+          "manage_settings",
+          "delete_records",
+          "export_print"
+        ],
+        "isActive": true,
+        "updatedAt": "2026-12-15T16:42:08.860Z",
+        "lastLoginAt": "2026-12-15T16:42:08.860Z",
+        "deleted": false,
+        "syncedAt": "2026-12-15T16:42:10.086Z"
+      }
+    ]
+  }
+}
