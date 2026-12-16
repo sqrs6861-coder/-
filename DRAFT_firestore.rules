@@ -1,0 +1,581 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Global Hardened Primitives & Validation Helpers
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 2 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeId(codeKey) {
+      return codeKey is string && codeKey.size() >= 4 && codeKey.size() <= 32 && codeKey.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedSignedIn() && request.auth.uid == uid;
+    }
+
+    function myEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function myEmailKey() {
+      return request.auth.token.email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedSignedIn() && myEmailLower() == 'sqrs6861@gmail.com';
+    }
+
+    // Relational Master Gate helpers on Workspace membership
+    function memberPath(workspaceId, uid) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/members/$(uid);
+    }
+
+    function workspacePath(workspaceId) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId);
+    }
+
+    function invitePath(workspaceId, emailKey) {
+      return /databases/$(database)/documents/workspaces/$(workspaceId)/invites/$(emailKey);
+    }
+
+    function inviteCodePath(codeKey) {
+      return /databases/$(database)/documents/inviteCodes/$(codeKey);
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isVerifiedSignedIn() && exists(memberPath(workspaceId, request.auth.uid));
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isWorkspaceMember(workspaceId) &&
+        get(memberPath(workspaceId, request.auth.uid)).data.role == 'owner';
+    }
+
+    function isWorkspaceAdmin(workspaceId) {
+      return isWorkspaceMember(workspaceId) &&
+        get(memberPath(workspaceId, request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidCollectionName(col) {
+      return col in [
+        'branches',
+        'trips',
+        'bookings',
+        'parcels',
+        'custodies',
+        'settlements',
+        'accounting',
+        'staff',
+        'contracts',
+        'violations',
+        'bonuses',
+        'payrolls',
+        'users',
+        'exchangeRates',
+        'settings'
+      ];
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Pillar 2: Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidWorkspace(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'name', 'ownerId', 'ownerEmail', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'ownerId', 'ownerEmail', 'createdAt', 'updatedAt'])
+        && isValidId(data.workspaceId)
+        && data.workspaceId == workspaceId
+        && isValidString(data.name, 2, 120)
+        && isValidId(data.ownerId)
+        && isValidString(data.ownerEmail, 5, 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, workspaceId, memberUid) {
+      return data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'branchScopeId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'branchScopeId', 'joinedViaCode', 'createdAt', 'updatedAt'])
+        && (!('joinedViaCode' in data) || (data.joinedViaCode is string && data.joinedViaCode.size() <= 32))
+        && isValidId(data.uid)
+        && data.uid == memberUid
+        && isValidId(data.workspaceId)
+        && data.workspaceId == workspaceId
+        && isValidString(data.email, 5, 160)
+        && isValidString(data.displayName, 1, 120)
+        && data.role in ['owner', 'admin', 'member']
+        && isValidString(data.branchScopeId, 1, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, workspaceId, emailKey) {
+      return data.keys().hasAll(['emailKey', 'email', 'workspaceId', 'role', 'branchScopeId', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['emailKey', 'email', 'workspaceId', 'role', 'branchScopeId', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.emailKey)
+        && data.emailKey == emailKey
+        && isValidString(data.email, 5, 160)
+        && isValidId(data.workspaceId)
+        && data.workspaceId == workspaceId
+        && data.role in ['admin', 'member']
+        && isValidString(data.branchScopeId, 1, 64)
+        && isValidId(data.invitedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInviteCode(data, codeKey) {
+      return data.keys().hasAll([
+          'codeKey',
+          'code',
+          'workspaceId',
+          'workspaceName',
+          'role',
+          'branchScopeId',
+          'active',
+          'maxUses',
+          'usedCount',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'codeKey',
+          'code',
+          'workspaceId',
+          'workspaceName',
+          'role',
+          'branchScopeId',
+          'active',
+          'maxUses',
+          'usedCount',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidCodeId(data.codeKey)
+        && data.codeKey == codeKey
+        && isValidString(data.code, 4, 32)
+        && isValidId(data.workspaceId)
+        && isValidString(data.workspaceName, 1, 120)
+        && data.role in ['admin', 'member']
+        && isValidString(data.branchScopeId, 1, 64)
+        && data.active is bool
+        && data.maxUses is int
+        && data.maxUses >= 1
+        && data.maxUses <= 500
+        && data.usedCount is int
+        && data.usedCount >= 0
+        && data.usedCount <= 500
+        && data.usedCount <= data.maxUses
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmailDirectoryPointer(data, emailKey) {
+      return data.keys().hasAll(['emailKey', 'email', 'workspaceId', 'workspaceName', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['emailKey', 'email', 'workspaceId', 'workspaceName', 'invitedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.emailKey)
+        && data.emailKey == emailKey
+        && isValidString(data.email, 5, 160)
+        && isValidId(data.workspaceId)
+        && isValidString(data.workspaceName, 1, 120)
+        && isValidId(data.invitedByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserWorkspaceLink(data, uid) {
+      return data.keys().hasAll(['uid', 'activeWorkspaceId', 'joinedWorkspaceIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'activeWorkspaceId', 'joinedWorkspaceIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == uid
+        && isValidId(data.activeWorkspaceId)
+        && data.joinedWorkspaceIds is list
+        && data.joinedWorkspaceIds.size() >= 1
+        && data.joinedWorkspaceIds.size() <= 10
+        && data.joinedWorkspaceIds[0] is string
+        && data.joinedWorkspaceIds[0].size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceRecord(data, workspaceId, recordKey) {
+      return data.keys().hasAll([
+          'recordKey',
+          'workspaceId',
+          'collection',
+          'recordId',
+          'deleted',
+          'clientUpdatedAt',
+          'ownerId',
+          'updatedByUid',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'recordKey',
+          'workspaceId',
+          'collection',
+          'recordId',
+          'deleted',
+          'clientUpdatedAt',
+          'ownerId',
+          'updatedByUid',
+          'payload',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.recordKey)
+        && data.recordKey == recordKey
+        && isValidId(data.workspaceId)
+        && data.workspaceId == workspaceId
+        && isValidCollectionName(data.collection)
+        && isValidString(data.recordId, 1, 128)
+        && data.deleted is bool
+        && isValidString(data.clientUpdatedAt, 4, 64)
+        && isValidId(data.ownerId)
+        && isValidId(data.updatedByUid)
+        && data.payload is map
+        && data.payload.keys().size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collections
+    // =========================================================================
+
+    match /userWorkspaces/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserWorkspaceLink(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(workspacePath(incoming().activeWorkspaceId));
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserWorkspaceLink(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(workspacePath(incoming().activeWorkspaceId))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['activeWorkspaceId', 'joinedWorkspaceIds', 'updatedAt']);
+      allow delete: if isValidId(uid) && isOwner(uid);
+    }
+
+    match /emailDirectory/{emailKey} {
+      allow get: if isValidId(emailKey)
+        && isVerifiedSignedIn()
+        && (
+          emailKey == myEmailKey() ||
+          existing().invitedByUid == request.auth.uid ||
+          isWorkspaceAdmin(existing().workspaceId) ||
+          isBootstrappedAdmin()
+        );
+      allow list: if false;
+      allow create: if isValidId(emailKey)
+        && isVerifiedSignedIn()
+        && isValidEmailDirectoryPointer(incoming(), emailKey)
+        && incoming().invitedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(workspacePath(incoming().workspaceId))
+        && (isWorkspaceAdmin(incoming().workspaceId) || isBootstrappedAdmin());
+      allow update: if isValidId(emailKey)
+        && isVerifiedSignedIn()
+        && isValidEmailDirectoryPointer(incoming(), emailKey)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().invitedByUid == request.auth.uid
+        && exists(workspacePath(incoming().workspaceId))
+        && (existing().invitedByUid == request.auth.uid || isWorkspaceAdmin(existing().workspaceId) || isBootstrappedAdmin())
+        && (isWorkspaceAdmin(incoming().workspaceId) || isBootstrappedAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'workspaceName', 'invitedByUid', 'updatedAt']);
+      allow delete: if isValidId(emailKey)
+        && isVerifiedSignedIn()
+        && (
+          existing().invitedByUid == request.auth.uid ||
+          isWorkspaceAdmin(existing().workspaceId) ||
+          emailKey == myEmailKey() ||
+          isBootstrappedAdmin()
+        );
+    }
+
+    match /inviteCodes/{codeKey} {
+      // Zero-PII single-code lookup for verified Google users entering a secret invite code
+      allow get: if isValidCodeId(codeKey) && isVerifiedSignedIn();
+      // Outsiders cannot scrape or enumerate invite codes
+      allow list: if isVerifiedSignedIn()
+        && (
+          existing().createdByUid == request.auth.uid ||
+          isWorkspaceAdmin(existing().workspaceId) ||
+          isBootstrappedAdmin()
+        );
+      allow create: if isValidCodeId(codeKey)
+        && isVerifiedSignedIn()
+        && isValidWorkspaceInviteCode(incoming(), codeKey)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().usedCount == 0
+        && incoming().active == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(workspacePath(incoming().workspaceId))
+        && (isWorkspaceAdmin(incoming().workspaceId) || isBootstrappedAdmin());
+      allow update: if isValidCodeId(codeKey)
+        && isVerifiedSignedIn()
+        && isValidWorkspaceInviteCode(incoming(), codeKey)
+        && incoming().codeKey == existing().codeKey
+        && incoming().code == existing().code
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            (isWorkspaceAdmin(existing().workspaceId) || isBootstrappedAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxUses', 'role', 'branchScopeId', 'workspaceName', 'updatedAt'])
+          ) ||
+          (
+            existing().active == true &&
+            existing().usedCount < existing().maxUses &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) &&
+            !exists(memberPath(existing().workspaceId, request.auth.uid)) &&
+            existsAfter(memberPath(existing().workspaceId, request.auth.uid))
+          )
+        );
+      allow delete: if isValidCodeId(codeKey)
+        && isVerifiedSignedIn()
+        && (
+          existing().createdByUid == request.auth.uid ||
+          isWorkspaceAdmin(existing().workspaceId) ||
+          isBootstrappedAdmin()
+        );
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isValidId(workspaceId)
+        && isVerifiedSignedIn()
+        && (isWorkspaceMember(workspaceId) || isBootstrappedAdmin());
+      allow list: if isVerifiedSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(workspaceId)
+        && isVerifiedSignedIn()
+        && isValidWorkspace(incoming(), workspaceId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().ownerEmail == myEmailLower()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(workspaceId, request.auth.uid))
+        && getAfter(memberPath(workspaceId, request.auth.uid)).data.role == 'owner'
+        && getAfter(memberPath(workspaceId, request.auth.uid)).data.uid == request.auth.uid;
+      allow update: if isValidId(workspaceId)
+        && isVerifiedSignedIn()
+        && isValidWorkspace(incoming(), workspaceId)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isWorkspaceOwner(workspaceId) || isBootstrappedAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ownerEmail', 'updatedAt']);
+      allow delete: if isValidId(workspaceId)
+        && (isWorkspaceOwner(workspaceId) || isBootstrappedAdmin());
+
+      match /members/{memberUid} {
+        allow get: if isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isVerifiedSignedIn()
+          && (
+            request.auth.uid == memberUid ||
+            isWorkspaceAdmin(workspaceId) ||
+            isBootstrappedAdmin()
+          );
+        allow list: if isVerifiedSignedIn()
+          && (
+            existing().uid == request.auth.uid ||
+            isWorkspaceAdmin(workspaceId) ||
+            isBootstrappedAdmin()
+          );
+        allow create: if isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceMember(incoming(), workspaceId, memberUid)
+          && request.auth.uid == memberUid
+          && incoming().email == myEmailLower()
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().role == 'owner' &&
+              existsAfter(workspacePath(workspaceId)) &&
+              getAfter(workspacePath(workspaceId)).data.ownerId == request.auth.uid
+            ) ||
+            (
+              exists(workspacePath(workspaceId)) &&
+              exists(invitePath(workspaceId, myEmailKey())) &&
+              incoming().role == get(invitePath(workspaceId, myEmailKey())).data.role &&
+              incoming().branchScopeId == get(invitePath(workspaceId, myEmailKey())).data.branchScopeId &&
+              incoming().email == get(invitePath(workspaceId, myEmailKey())).data.email
+            ) ||
+            (
+              'joinedViaCode' in incoming() &&
+              isValidCodeId(incoming().joinedViaCode) &&
+              exists(workspacePath(workspaceId)) &&
+              exists(inviteCodePath(incoming().joinedViaCode)) &&
+              get(inviteCodePath(incoming().joinedViaCode)).data.workspaceId == workspaceId &&
+              get(inviteCodePath(incoming().joinedViaCode)).data.active == true &&
+              get(inviteCodePath(incoming().joinedViaCode)).data.usedCount < get(inviteCodePath(incoming().joinedViaCode)).data.maxUses &&
+              incoming().role == get(inviteCodePath(incoming().joinedViaCode)).data.role &&
+              incoming().branchScopeId == get(inviteCodePath(incoming().joinedViaCode)).data.branchScopeId &&
+              getAfter(inviteCodePath(incoming().joinedViaCode)).data.usedCount == get(inviteCodePath(incoming().joinedViaCode)).data.usedCount + 1
+            )
+          );
+        allow update: if isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceMember(incoming(), workspaceId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().email == existing().email
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              (isWorkspaceOwner(workspaceId) || isBootstrappedAdmin()) &&
+              incoming().role in ['admin', 'member'] &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'branchScopeId', 'displayName', 'updatedAt'])
+            ) ||
+            (
+              request.auth.uid == memberUid &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(workspaceId)
+          && isValidId(memberUid)
+          && isVerifiedSignedIn()
+          && existing().role != 'owner'
+          && (isWorkspaceOwner(workspaceId) || isBootstrappedAdmin());
+      }
+
+      match /invites/{emailKey} {
+        allow get: if isValidId(workspaceId)
+          && isValidId(emailKey)
+          && isVerifiedSignedIn()
+          && (
+            emailKey == myEmailKey() ||
+            isWorkspaceAdmin(workspaceId) ||
+            isBootstrappedAdmin()
+          );
+        allow list: if isVerifiedSignedIn()
+          && (
+            existing().emailKey == myEmailKey() ||
+            isWorkspaceAdmin(workspaceId) ||
+            isBootstrappedAdmin()
+          );
+        allow create: if isValidId(workspaceId)
+          && isValidId(emailKey)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceInvite(incoming(), workspaceId, emailKey)
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(workspacePath(workspaceId))
+          && existsAfter(/databases/$(database)/documents/emailDirectory/$(emailKey))
+          && (isWorkspaceAdmin(workspaceId) || isBootstrappedAdmin());
+        allow update: if isValidId(workspaceId)
+          && isValidId(emailKey)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceInvite(incoming(), workspaceId, emailKey)
+          && incoming().createdAt == existing().createdAt
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().updatedAt == request.time
+          && (isWorkspaceAdmin(workspaceId) || isBootstrappedAdmin())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'branchScopeId', 'updatedAt']);
+        allow delete: if isValidId(workspaceId)
+          && isValidId(emailKey)
+          && isVerifiedSignedIn()
+          && (
+            isWorkspaceAdmin(workspaceId) ||
+            emailKey == myEmailKey() ||
+            isBootstrappedAdmin()
+          );
+      }
+
+      match /records/{recordKey} {
+        allow get: if isValidId(workspaceId)
+          && isValidId(recordKey)
+          && isVerifiedSignedIn()
+          && (isWorkspaceMember(workspaceId) || isBootstrappedAdmin());
+        allow list: if isVerifiedSignedIn()
+          && existing().workspaceId == workspaceId
+          && (isWorkspaceMember(workspaceId) || isBootstrappedAdmin());
+        allow create: if isValidId(workspaceId)
+          && isValidId(recordKey)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceRecord(incoming(), workspaceId, recordKey)
+          && incoming().ownerId == request.auth.uid
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(workspacePath(workspaceId))
+          && (isWorkspaceMember(workspaceId) || isBootstrappedAdmin());
+        allow update: if isValidId(workspaceId)
+          && isValidId(recordKey)
+          && isVerifiedSignedIn()
+          && isValidWorkspaceRecord(incoming(), workspaceId, recordKey)
+          && incoming().recordKey == existing().recordKey
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().collection == existing().collection
+          && incoming().recordId == existing().recordId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isWorkspaceMember(workspaceId) || isBootstrappedAdmin())
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'clientUpdatedAt', 'updatedByUid', 'updatedAt', 'payload']) ||
+            isWorkspaceOwner(workspaceId) ||
+            isBootstrappedAdmin()
+          );
+        allow delete: if isValidId(workspaceId)
+          && isValidId(recordKey)
+          && isVerifiedSignedIn()
+          && (isWorkspaceOwner(workspaceId) || isBootstrappedAdmin());
+      }
+    }
+  }
+}

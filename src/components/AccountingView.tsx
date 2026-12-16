@@ -28,6 +28,7 @@ import {
   convertToYer,
 } from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
+import {NumericInput} from './NumericInput';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
 
@@ -172,14 +173,14 @@ export const AccountingView: React.FC = () => {
     const q = statementSearch.trim().toLowerCase();
     if (!q) return customerDirectory;
     return customerDirectory.filter(
-      (c) => c.customerName.toLowerCase().includes(q) || c.phone.includes(q)
+      (c) => c.displayName.toLowerCase().includes(q) || c.phone.includes(q)
     );
   }, [customerDirectory, statementSearch]);
 
   const effectiveCustomerKey =
-    selectedCustomerKey && customerDirectory.some((c) => c.customerKey === selectedCustomerKey)
+    selectedCustomerKey && customerDirectory.some((c) => c.key === selectedCustomerKey)
       ? selectedCustomerKey
-      : filteredCustomerDirectory[0]?.customerKey || customerDirectory[0]?.customerKey || '';
+      : filteredCustomerDirectory[0]?.key || customerDirectory[0]?.key || '';
 
   const customerStatement = useMemo(
     () =>
@@ -792,70 +793,65 @@ export const AccountingView: React.FC = () => {
               {enabledCurrencies.includes('YER_NEW') && (
                 <div>
                   <label className="block text-[10px] font-semibold text-[#1D4ED8] mb-0.5">1 قديم = X جديد</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0.1}
                     step="0.01"
                     disabled={!canManageAccounting}
                     value={newPerOldRate}
-                    onChange={(e) => setNewPerOldRate(Number(e.target.value))}
-                    className="w-20 h-8 rounded border border-blue-300 bg-white px-2 font-mono-num font-bold text-[#1D4ED8] disabled:opacity-70"
+                    onValueChange={setNewPerOldRate}
+                    className="w-20 h-8 rounded border border-blue-300 bg-white px-2 font-mono-num font-bold text-[#1D4ED8] disabled:opacity-70 text-right"
                   />
                 </div>
               )}
               {enabledCurrencies.includes('USD') && (
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">USD (قديم)</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     step="any"
                     disabled={!canManageAccounting}
                     value={usdRate}
-                    onChange={(e) => setUsdRate(Number(e.target.value))}
-                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70"
+                    onValueChange={setUsdRate}
+                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70 text-right"
                   />
                 </div>
               )}
               {enabledCurrencies.includes('USD') && enabledCurrencies.includes('YER_NEW') && (
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">USD (جديد)</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     step="any"
                     disabled={!canManageAccounting}
                     value={usdNewRate}
-                    onChange={(e) => setUsdNewRate(Number(e.target.value))}
-                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70"
+                    onValueChange={setUsdNewRate}
+                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70 text-right"
                   />
                 </div>
               )}
               {enabledCurrencies.includes('SAR') && (
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">SAR (قديم)</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     step="any"
                     disabled={!canManageAccounting}
                     value={sarRate}
-                    onChange={(e) => setSarRate(Number(e.target.value))}
-                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70"
+                    onValueChange={setSarRate}
+                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70 text-right"
                   />
                 </div>
               )}
               {enabledCurrencies.includes('SAR') && enabledCurrencies.includes('YER_NEW') && (
                 <div>
                   <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">SAR (جديد)</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     step="any"
                     disabled={!canManageAccounting}
                     value={sarNewRate}
-                    onChange={(e) => setSarNewRate(Number(e.target.value))}
-                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70"
+                    onValueChange={setSarNewRate}
+                    className="w-20 h-8 rounded border border-slate-300 bg-white px-2 font-mono-num font-bold disabled:opacity-70 text-right"
                   />
                 </div>
               )}
@@ -1317,8 +1313,8 @@ export const AccountingView: React.FC = () => {
                     <option value="">لا يوجد عملاء مطابقون</option>
                   ) : (
                     filteredCustomerDirectory.map((c) => (
-                      <option key={c.customerKey} value={c.customerKey}>
-                        {c.customerName} {c.phone ? `(${c.phone})` : ''} · {c.ticketsCount} تذكرة / {c.parcelsAsSenderCount + c.parcelsAsReceiverCount} طرد
+                      <option key={c.key} value={c.key}>
+                        {c.displayName} {c.phone ? `(${c.phone})` : ''} · {c.ticketsCount} تذكرة / {c.parcelsAsSenderCount + c.parcelsAsReceiverCount} طرد
                       </option>
                     ))
                   )}
@@ -1863,14 +1859,13 @@ export const AccountingView: React.FC = () => {
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">المبلغ</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={0.01}
                   step="any"
                   required
                   value={form.amount}
-                  onChange={(e) => setForm({...form, amount: Number(e.target.value)})}
-                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  onValueChange={(val) => setForm({...form, amount: val})}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                 />
               </div>
               <div>
@@ -2005,21 +2000,19 @@ export const AccountingView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">المبلغ المصروف</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0.01}
                     step="any"
                     required
-                    value={exchangeForm.fromAmount || ''}
-                    onChange={(e) => {
-                      const amt = Number(e.target.value) || 0;
+                    value={exchangeForm.fromAmount}
+                    onValueChange={(amt) => {
                       setExchangeForm({
                         ...exchangeForm,
                         fromAmount: amt,
                         toAmount: computeConvertedExchangeAmount(amt, exchangeForm.fromCurrency, exchangeForm.toCurrency),
                       });
                     }}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold"
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold text-right"
                   />
                 </div>
                 <div>
@@ -2047,14 +2040,13 @@ export const AccountingView: React.FC = () => {
                   <label className="block font-semibold text-slate-700 mb-1">
                     المبلغ المستلم (قابل للتعديل وفق سعر الصراف)
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0.01}
                     step="any"
                     required
-                    value={exchangeForm.toAmount || ''}
-                    onChange={(e) => setExchangeForm({...exchangeForm, toAmount: Number(e.target.value) || 0})}
-                    className="w-full h-9 rounded border border-blue-300 bg-blue-50/40 px-2.5 font-mono-num font-bold text-[#0F2744]"
+                    value={exchangeForm.toAmount}
+                    onValueChange={(val) => setExchangeForm({...exchangeForm, toAmount: val})}
+                    className="w-full h-9 rounded border border-blue-300 bg-blue-50/40 px-2.5 font-mono-num font-bold text-[#0F2744] text-right"
                   />
                 </div>
                 <div className="sm:col-span-2">

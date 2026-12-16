@@ -88,7 +88,9 @@ export const SearchView: React.FC = () => {
 
     // 1. Bookings / Passengers (registration + alighting confirmation as separate audit entries)
     for (const b of bookings) {
+      const isUnassignedGeneral = b.bookingType === 'general' && !b.tripId && b.status !== 'ملغي';
       if (
+        !isUnassignedGeneral &&
         scope !== 'ALL' &&
         b.branchId !== scope &&
         b.originBranchId !== scope &&

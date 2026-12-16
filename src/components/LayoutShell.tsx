@@ -1,16 +1,21 @@
-import React, {useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   BarChart3,
+  Bell,
+  BellRing,
   Building2,
   Bus,
   Calculator,
+  CheckCircle2,
   ClipboardCheck,
   Cloud,
   CloudOff,
   Copy,
-  Download,
   FileSignature,
   FileSpreadsheet,
+  Info,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -30,7 +35,9 @@ import {useErp} from '../context/ErpContext';
 import {ROLE_LABELS} from '../db/seedData';
 import {usePWAInstall, usePWAUpdate} from '../hooks/usePWA';
 import type {ActiveTab, PermissionKey} from '../types/erp';
+import {computeUserAlerts, type UserAlertItem} from '../utils/userAlerts';
 import {SalimBrandEmblem} from './BrandEmblem';
+import {PWAInstallButton} from './PWAInstallControl';
 
 interface NavItem {
   id: ActiveTab;
@@ -61,6 +68,15 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
     activeTab,
     setActiveTab,
     branches,
+    trips,
+    bookings,
+    parcels,
+    custodies,
+    settlements,
+    contracts,
+    violations,
+    bonuses,
+    payrolls,
     currentUser,
     hasPermission,
     logoutUser,
@@ -77,7 +93,7 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
     notify,
   } = useErp();
 
-  const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
+  const {isInstalled} = usePWAInstall();
   const {
     appVersion,
     needRefresh,
@@ -86,6 +102,88 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
     applyUpdate,
   } = usePWAUpdate();
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [alertsDrawerOpen, setAlertsDrawerOpen] = useState(false);
+  const [alertSummaryDismissed, setAlertSummaryDismissed] = useState(false);
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'default'
+  );
+  const lastAlertUserRef = useRef<string>('');
+  const notifiedBrowserSessionRef = useRef<string>('');
+
+  const allUserAlerts = useMemo(
+    () =>
+      computeUserAlerts({
+        currentUser,
+        activeBranchId: settings.activeBranchId,
+        branches,
+        trips,
+        bookings,
+        parcels,
+        custodies,
+        settlements,
+        contracts,
+        violations,
+        bonuses,
+        payrolls,
+        syncQueueCount: syncQueue.length,
+      }),
+    [
+      currentUser,
+      settings.activeBranchId,
+      branches,
+      trips,
+      bookings,
+      parcels,
+      custodies,
+      settlements,
+      contracts,
+      violations,
+      bonuses,
+      payrolls,
+      syncQueue.length,
+    ]
+  );
+
+  const visibleAlerts = useMemo(
+    () => allUserAlerts.filter((a) => !dismissedAlertIds.includes(a.id)),
+    [allUserAlerts, dismissedAlertIds]
+  );
+
+  const criticalAlertsCount = useMemo(
+    () => visibleAlerts.filter((a) => a.severity === 'critical').length,
+    [visibleAlerts]
+  );
+
+  // Auto-open alert summary bar whenever user logs in or switches account
+  useEffect(() => {
+    if (lastAlertUserRef.current !== currentUser.id) {
+      lastAlertUserRef.current = currentUser.id;
+      setAlertSummaryDismissed(false);
+      setDismissedAlertIds([]);
+      setAlertsDrawerOpen(false);
+    }
+  }, [currentUser.id]);
+
+  // If browser notifications are already granted, deliver one concise desktop/mobile notification on open per user session
+  useEffect(() => {
+    if (
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      visibleAlerts.length > 0 &&
+      notifiedBrowserSessionRef.current !== currentUser.id
+    ) {
+      notifiedBrowserSessionRef.current = currentUser.id;
+      try {
+        new Notification(`تنبيهات ${currentUser.fullName} — سليم للنقل`, {
+          body: `لديك ${visibleAlerts.length} تنبيهات نشطة: ${visibleAlerts[0].title}`,
+          tag: `salim-erp-alerts-${currentUser.id}`,
+        });
+      } catch {
+        // Ignore browsers blocking background Notification constructor
+      }
+    }
+  }, [currentUser.id, currentUser.fullName, visibleAlerts]);
 
   const handleManualUpdateCheck = async () => {
     const res = await checkForUpdates();
@@ -99,7 +197,6 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('النسخة الحالية جاهزة ومحدثة');
     }
   };
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [changePwModalOpen, setChangePwModalOpen] = useState(false);
   const [currentPwInput, setCurrentPwInput] = useState('');
   const [newPwInput, setNewPwInput] = useState('');
@@ -144,6 +241,46 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
     setNewPwInput('');
     setConfirmPwInput('');
     setChangePwModalOpen(false);
+  };
+
+  const handleAlertAction = (alert: UserAlertItem) => {
+    setAlertsDrawerOpen(false);
+    if (alert.actionType === 'change_password') {
+      setPwError('');
+      setCurrentPwInput(currentUser.mustChangePassword ? '12345' : '');
+      setNewPwInput('');
+      setConfirmPwInput('');
+      setChangePwModalOpen(true);
+      return;
+    }
+    setActiveTab(alert.targetTab);
+  };
+
+  const handleDismissAlert = (alertId: string) => {
+    setDismissedAlertIds((prev) => (prev.includes(alertId) ? prev : [...prev, alertId]));
+  };
+
+  const handleEnableBrowserNotifications = async () => {
+    if (typeof Notification === 'undefined') {
+      notify('المتصفح الحالي لا يدعم إشعارات الجهاز المنبثقة — ستظهر جميع التنبيهات داخل التطبيق دائماً', 'warning');
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      setNotifPerm(perm);
+      if (perm === 'granted') {
+        notify('تم تفعيل إشعارات الجهاز لتنبيهاتك التشغيلية بنجاح');
+        if (visibleAlerts.length > 0) {
+          new Notification(`سليم للنقل — ${currentUser.fullName}`, {
+            body: `توجد ${visibleAlerts.length} تنبيهات تخص حسابك: ${visibleAlerts[0].title}`,
+          });
+        }
+      } else {
+        notify('لم يتم السماح بإشعارات المتصفح — تبقى التنبيهات ظاهرة دائماً داخل التطبيق', 'warning');
+      }
+    } catch {
+      notify('تعذر طلب إذن الإشعارات من المتصفح', 'warning');
+    }
   };
 
   return (
@@ -250,6 +387,7 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'جاري المزامنة...' : 'مزامنة المركز الآن'}</span>
           </button>
+          <PWAInstallButton variant="sidebar" />
           <div className="pt-1 border-t border-[#1E3A5F] flex items-center justify-between gap-2 text-[10px] text-slate-300">
             <span className="font-mono-num truncate" title={`إصدار التطبيق ${appVersion}`}>
               إصدار: {appVersion}
@@ -292,8 +430,39 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
             </div>
           </div>
 
-          {/* Right Controls: User Identity + Password Change + Logout + Branch Context Switcher + Sync */}
+          {/* Right Controls: User Alerts Bell + User Identity + Logout + Branch Context Switcher + Sync */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+            <button
+              type="button"
+              onClick={() => setAlertsDrawerOpen(true)}
+              title={`تنبيهات ${currentUser.fullName} (${visibleAlerts.length})`}
+              className={`relative h-9 px-2 sm:px-2.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                criticalAlertsCount > 0
+                  ? 'border-red-300 bg-red-50 text-red-900 hover:bg-red-100'
+                  : visibleAlerts.length > 0
+                  ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {visibleAlerts.length > 0 ? (
+                <BellRing className="w-4 h-4 shrink-0" />
+              ) : (
+                <Bell className="w-4 h-4 shrink-0" />
+              )}
+              <span className="hidden md:inline">التنبيهات</span>
+              {visibleAlerts.length > 0 && (
+                <span
+                  className={`font-mono-num px-1.5 py-0.2 rounded text-[11px] font-bold ${
+                    criticalAlertsCount > 0
+                      ? 'bg-red-600 text-white'
+                      : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {visibleAlerts.length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -369,22 +538,7 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
             </button>
 
             {!isInstalled ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isInstallable) {
-                    void install();
-                  } else {
-                    setShowIOSGuide(true);
-                  }
-                }}
-                title="تثبيت النظام كتطبيق على الجهاز أو الهاتف"
-                className="h-9 px-2.5 sm:px-3 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">تثبيت كتطبيق</span>
-                <span className="sm:hidden">تثبيت</span>
-              </button>
+              <PWAInstallButton variant="header" />
             ) : (
               <button
                 type="button"
@@ -466,6 +620,66 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
           </div>
         )}
 
+        {/* Per-User Operational Alerts Summary Bar (Active Across All Views on App Open) */}
+        {visibleAlerts.length > 0 && !alertSummaryDismissed && (
+          <div
+            className={`border-b px-3 sm:px-6 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs ${
+              criticalAlertsCount > 0
+                ? 'bg-red-50/95 border-red-300 text-red-950'
+                : 'bg-blue-50/95 border-blue-200 text-[#0F2744]'
+            }`}
+          >
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <BellRing
+                className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+                  criticalAlertsCount > 0 ? 'text-red-700' : 'text-[#1D4ED8]'
+                }`}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-bold flex flex-wrap items-center gap-1.5">
+                  <span>تنبيهات مخصصة لحسابك ({currentUser.fullName}):</span>
+                  <span className="font-mono-num px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[11px]">
+                    {visibleAlerts.length} تنبيه
+                  </span>
+                  {criticalAlertsCount > 0 && (
+                    <span className="font-mono-num px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px]">
+                      {criticalAlertsCount} عاجل
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] opacity-90 truncate">
+                  الأولوية الآن: <span className="font-semibold">{visibleAlerts[0].title}</span> — {visibleAlerts[0].description}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleAlertAction(visibleAlerts[0])}
+                className="px-2.5 py-1 rounded bg-[#0F2744] hover:bg-[#16365D] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <span>معالجة الأول</span>
+                <ArrowLeft className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlertsDrawerOpen(true)}
+                className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[#0F2744] text-[11px] font-semibold"
+              >
+                عرض الكل ({visibleAlerts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAlertSummaryDismissed(true)}
+                className="px-2 py-1 rounded text-[11px] text-slate-600 hover:bg-white/80"
+                title="إخفاء الشريط مع إبقاء التنبيهات في الجرس العلوي"
+              >
+                إخفاء الآن
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Main Viewport */}
         <main className="flex-1 p-3 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
@@ -541,6 +755,14 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
                 );
               })}
             </div>
+            {!isInstalled && (
+              <div className="pt-2 border-t border-slate-200">
+                <PWAInstallButton
+                  variant="sidebar"
+                  onAfterClick={() => setMobileDrawerOpen(false)}
+                />
+              </div>
+            )}
             <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
               <span className="text-[11px] font-mono-num text-slate-500">نسخة التطبيق: {appVersion}</span>
               <button
@@ -698,44 +920,141 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
         </div>
       )}
 
-      {/* PWA Install Guide Modal (iOS / Android / Desktop) */}
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-300 max-w-md w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-3 border-b border-slate-200 pb-3">
-              <SalimBrandEmblem size={44} variant="inverse" />
-              <div>
-                <h3 className="font-display font-bold text-base text-[#0F2744]">
-                  تثبيت تطبيق «سليم للنقل»
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  يعمل كتطبيق مستقل مع حفظ البيانات والعمل بدون إنترنت
+      {/* Per-User Operational Alerts Drawer */}
+      {alertsDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end"
+          onClick={() => setAlertsDrawerOpen(false)}
+        >
+          <div
+            className="bg-white w-full max-w-md h-full shadow-xl border-r border-slate-200 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 bg-[#0F2744] text-white flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <BellRing className="w-4 h-4 text-amber-300 shrink-0" />
+                  <h3 className="font-display font-bold text-sm truncate">
+                    مركز التنبيهات — {currentUser.fullName}
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-300 mt-0.5 truncate">
+                  {currentUser.jobTitle || ROLE_LABELS[currentUser.role]} · {activeBranchName}
                 </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAlertsDrawerOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-slate-700">
+                {visibleAlerts.length > 0
+                  ? `${visibleAlerts.length} تنبيه نشط يخص صلاحياتك ونطاق عملك`
+                  : 'لا توجد تنبيهات معلقة حالياً'}
+              </span>
+              <div className="flex items-center gap-2">
+                {dismissedAlertIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAlertIds([])}
+                    className="text-blue-700 hover:underline font-semibold"
+                  >
+                    إظهار المخفية ({dismissedAlertIds.length})
+                  </button>
+                )}
+                {typeof Notification !== 'undefined' && notifPerm !== 'granted' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleEnableBrowserNotifications()}
+                    className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-semibold"
+                  >
+                    تفعيل إشعارات الجهاز
+                  </button>
+                )}
               </div>
             </div>
-            {isIOS ? (
-              <p className="text-xs text-slate-700 leading-relaxed">
-                1. اضغط على زر <strong>المشاركة (Share)</strong> في شريط متصفح Safari.
-                <br />
-                2. اختر <strong>«إضافة إلى الشاشة الرئيسية» (Add to Home Screen)</strong> ثم اضغط «إضافة».
-              </p>
-            ) : (
-              <div className="text-xs text-slate-700 leading-relaxed space-y-2">
-                <p>لتثبيت النظام كتطبيق على الكمبيوتر أو الهاتف:</p>
-                <p>
-                  • <strong>على الكمبيوتر (Chrome / Edge):</strong> اضغط على أيقونة التثبيت في يمين شريط العنوان، أو افتح قائمة المتصفح (⋮) واختر <strong>«تثبيت سليم للنقل» (Install app)</strong>.
-                </p>
-                <p>
-                  • <strong>على الأندرويد (Chrome):</strong> افتح قائمة المتصفح (⋮) واختر <strong>«تثبيت التطبيق»</strong> أو <strong>«إضافة إلى الشاشة الرئيسية»</strong>.
-                </p>
-              </div>
-            )}
-            <button
-              onClick={() => setShowIOSGuide(false)}
-              className="w-full py-2.5 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-semibold"
-            >
-              فهمت
-            </button>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+              {visibleAlerts.length === 0 ? (
+                <div className="py-12 text-center space-y-2 text-slate-500 text-xs">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-600 mx-auto" />
+                  <div className="font-bold text-slate-800 text-sm">كل المهام المرتبطة بحسابك محدّثة</div>
+                  <p>ستظهر هنا أي تذاكر حجز عام، طرود، عهد، تسويات، عقود أو مخالفات تخص صلاحياتك فوراً.</p>
+                </div>
+              ) : (
+                visibleAlerts.map((alert) => {
+                  const isCritical = alert.severity === 'critical';
+                  const isWarning = alert.severity === 'warning';
+                  return (
+                    <div
+                      key={alert.id}
+                      className={`rounded-lg border p-3 space-y-2 ${
+                        isCritical
+                          ? 'bg-red-50/70 border-red-200'
+                          : isWarning
+                          ? 'bg-amber-50/70 border-amber-200'
+                          : 'bg-blue-50/60 border-blue-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {isCritical ? (
+                            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0" />
+                          ) : isWarning ? (
+                            <BellRing className="w-4 h-4 text-amber-700 shrink-0" />
+                          ) : (
+                            <Info className="w-4 h-4 text-blue-700 shrink-0" />
+                          )}
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                              isCritical
+                                ? 'bg-red-600 text-white'
+                                : isWarning
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-blue-600 text-white'
+                            }`}
+                          >
+                            {isCritical ? 'عاجل' : isWarning ? 'تنبيه' : 'متابعة'}
+                          </span>
+                          <span className="text-[11px] font-bold text-slate-700">{alert.category}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissAlert(alert.id)}
+                          className="text-[10px] text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-white"
+                          title="إخفاء هذا التنبيه مؤقتاً"
+                        >
+                          تمت المراجعة
+                        </button>
+                      </div>
+
+                      <div>
+                        <div className="font-bold text-xs text-slate-900">{alert.title}</div>
+                        <p className="text-[11px] text-slate-700 mt-0.5 leading-relaxed">{alert.description}</p>
+                      </div>
+
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleAlertAction(alert)}
+                          className="px-3 py-1.5 rounded bg-[#0F2744] hover:bg-[#16365D] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                        >
+                          <span>
+                            {alert.actionType === 'change_password' ? 'تغيير كلمة المرور' : 'الانتقال للمعالجة'}
+                          </span>
+                          <ArrowLeft className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
         </div>
       )}

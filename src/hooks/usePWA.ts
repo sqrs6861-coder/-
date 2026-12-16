@@ -1,13 +1,88 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {registerSW} from 'virtual:pwa-register';
 
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{outcome: 'accepted' | 'dismissed'; platform: string}>;
 }
 
 export const APP_BUILD_VERSION: string =
   typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '2.2';
+
+// Module-level global PWA install store so `beforeinstallprompt` is NEVER missed
+// even if it fires while the user is on the Login screen before LayoutShell mounts.
+interface PWAInstallSnapshot {
+  deferredPrompt: BeforeInstallPromptEvent | null;
+  isInstalled: boolean;
+  isIOS: boolean;
+  isInIframe: boolean;
+}
+
+function detectStandalone(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.matchMedia?.('(display-mode: window-controls-overlay)').matches ||
+    (window.navigator as unknown as {standalone?: boolean}).standalone === true
+  );
+}
+
+function detectIOS(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = window.navigator.userAgent.toLowerCase();
+  const isAppleMobile = /iphone|ipad|ipod/.test(ua);
+  const isIPadOS = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
+  return isAppleMobile || isIPadOS;
+}
+
+function detectIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+const pwaStore: PWAInstallSnapshot = {
+  deferredPrompt: null,
+  isInstalled: detectStandalone(),
+  isIOS: detectIOS(),
+  isInIframe: detectIframe(),
+};
+
+const pwaListeners = new Set<() => void>();
+let globalListenersAttached = false;
+
+function notifyPwaListeners() {
+  pwaListeners.forEach((listener) => listener());
+}
+
+function ensureGlobalPwaListeners() {
+  if (globalListenersAttached || typeof window === 'undefined') return;
+  globalListenersAttached = true;
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    pwaStore.deferredPrompt = e as BeforeInstallPromptEvent;
+    notifyPwaListeners();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    pwaStore.isInstalled = true;
+    pwaStore.deferredPrompt = null;
+    notifyPwaListeners();
+  });
+
+  const media = window.matchMedia?.('(display-mode: standalone)');
+  media?.addEventListener?.('change', () => {
+    pwaStore.isInstalled = detectStandalone();
+    notifyPwaListeners();
+  });
+}
+
+// Attach immediately at module import time
+ensureGlobalPwaListeners();
 
 export function useOnlineStatus(): boolean {
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -31,60 +106,56 @@ export function useOnlineStatus(): boolean {
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
-  const [isIOS, setIsIOS] = useState(false);
+  const [snapshot, setSnapshot] = useState<PWAInstallSnapshot>(() => ({
+    ...pwaStore,
+    isInstalled: detectStandalone(),
+    isIOS: detectIOS(),
+    isInIframe: detectIframe(),
+  }));
 
   useEffect(() => {
-    const media = window.matchMedia('(display-mode: standalone)');
-    const checkStandalone = () => {
-      const standalone =
-        media.matches ||
-        (window.navigator as unknown as {standalone?: boolean}).standalone === true;
-      setIsInstalled(standalone);
+    ensureGlobalPwaListeners();
+    const sync = () => {
+      setSnapshot({
+        deferredPrompt: pwaStore.deferredPrompt,
+        isInstalled: pwaStore.isInstalled || detectStandalone(),
+        isIOS: pwaStore.isIOS,
+        isInIframe: pwaStore.isInIframe,
+      });
     };
-    checkStandalone();
-
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-    media.addEventListener?.('change', checkStandalone);
-
+    sync();
+    pwaListeners.add(sync);
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-      media.removeEventListener?.('change', checkStandalone);
+      pwaListeners.delete(sync);
     };
   }, []);
 
-  const install = async (): Promise<boolean> => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const {outcome} = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+  const install = useCallback(async (): Promise<boolean> => {
+    const promptEvent = pwaStore.deferredPrompt;
+    if (!promptEvent) return false;
+    try {
+      await promptEvent.prompt();
+      const {outcome} = await promptEvent.userChoice;
+      pwaStore.deferredPrompt = null;
+      if (outcome === 'accepted') {
+        pwaStore.isInstalled = true;
+        notifyPwaListeners();
+        return true;
+      }
+      notifyPwaListeners();
+      return false;
+    } catch {
+      pwaStore.deferredPrompt = null;
+      notifyPwaListeners();
+      return false;
     }
-    return false;
-  };
+  }, []);
 
   return {
-    isInstallable: !!deferredPrompt,
-    isInstalled,
-    isIOS,
+    isInstallable: !!snapshot.deferredPrompt,
+    isInstalled: snapshot.isInstalled,
+    isIOS: snapshot.isIOS,
+    isInIframe: snapshot.isInIframe,
     install,
   };
 }

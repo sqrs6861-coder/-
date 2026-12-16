@@ -1,9 +1,12 @@
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState} from 'react';
+import {onAuthStateChanged, type User as FirebaseUser} from 'firebase/auth';
 import {
   deleteRecordWithOutbox,
   initializeAndLoadSnapshot,
+  markOutboxItemsSyncedDB,
   pullAndMergeFromServer,
   pushFullSnapshotToServer,
+  readCurrentSnapshotDB,
   rebuildOrgDirectoryDB,
   resetToSeedData,
   restoreFullSnapshot,
@@ -15,6 +18,28 @@ import {
   zeroOperationalStores,
   type FullAppSnapshot,
 } from '../db/indexedDb';
+import {auth, signInWithGoogle, signOutGoogle} from '../firebase';
+import {
+  createWorkspaceInviteCode,
+  deleteWorkspaceInviteCode,
+  inviteAuthorizedEmail,
+  joinWorkspaceById,
+  joinWorkspaceByInviteCode,
+  loadWorkspaceRoster,
+  normalizeInviteCodeKey,
+  pullAndMergeFromFirestore,
+  pushQueueItemsToFirestore,
+  pushSnapshotToFirestore,
+  removeWorkspaceMember,
+  resolveOrCreateCloudWorkspace,
+  revokeAuthorizedEmail,
+  subscribeWorkspaceRecords,
+  toggleWorkspaceInviteCode,
+  type CloudInviteCodeInfo,
+  type CloudInviteInfo,
+  type CloudMemberInfo,
+  type CloudWorkspaceInfo,
+} from '../services/firebaseSync';
 import {useOnlineStatus} from '../hooks/usePWA';
 import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD, verifyUserPassword} from '../utils/passwordUtils';
 import type {
@@ -55,7 +80,9 @@ import {
   formatPaymentDetailLabel,
   generateId,
   getExchangeRateToBaseYer,
+  normalizeDigits,
   normalizeExchangeRates,
+  normalizePhoneForLogin,
   todayISO,
 } from '../utils/formatters';
 
@@ -245,6 +272,35 @@ interface ErpContextValue {
   importSnapshot: (snapshot: Partial<FullAppSnapshot>) => Promise<void>;
   zeroSystemData: (options?: {resetCurrenciesToYerOnly?: boolean}) => Promise<void>;
   resetDemoData: () => Promise<void>;
+
+  // Cloud Multi-Device Sync (Unified Email, Independent Emails & Free Invite Codes)
+  cloudAuthReady: boolean;
+  cloudUser: {uid: string; email: string; displayName: string; photoURL?: string | null} | null;
+  cloudWorkspace: CloudWorkspaceInfo | null;
+  cloudMember: CloudMemberInfo | null;
+  cloudMembers: CloudMemberInfo[];
+  cloudInvites: CloudInviteInfo[];
+  cloudInviteCodes: CloudInviteCodeInfo[];
+  pendingInviteCode: string;
+  cloudConnecting: boolean;
+  cloudError: string | null;
+  connectCloudGoogle: (inviteCode?: string) => Promise<void>;
+  disconnectCloudGoogle: () => Promise<void>;
+  joinCloudWorkspaceById: (workspaceId: string) => Promise<boolean>;
+  joinCloudWithInviteCode: (inviteCode: string) => Promise<boolean>;
+  createCloudInviteCode: (params: {
+    customCode?: string;
+    role: 'admin' | 'member';
+    branchScopeId: string;
+    maxUses?: number;
+  }) => Promise<CloudInviteCodeInfo | null>;
+  toggleCloudInviteCode: (codeKey: string, active: boolean) => Promise<void>;
+  deleteCloudInviteCode: (codeKey: string) => Promise<void>;
+  inviteCloudEmail: (email: string, role: 'admin' | 'member', branchScopeId: string) => Promise<boolean>;
+  revokeCloudInvite: (emailKey: string) => Promise<void>;
+  removeCloudMember: (memberUid: string) => Promise<void>;
+  pushFullLocalToCloud: () => Promise<void>;
+  refreshCloudRoster: () => Promise<void>;
 }
 
 const ErpContext = createContext<ErpContextValue | null>(null);
@@ -304,6 +360,24 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const syncInFlightRef = useRef(false);
   const initialSyncDoneRef = useRef(false);
+  const localServerUnavailableRef = useRef(false);
+  const knownCloudKeysRef = useRef<Set<string>>(new Set());
+
+  const [cloudAuthReady, setCloudAuthReady] = useState(false);
+  const [cloudFirebaseUser, setCloudFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [cloudWorkspace, setCloudWorkspace] = useState<CloudWorkspaceInfo | null>(null);
+  const [cloudMember, setCloudMember] = useState<CloudMemberInfo | null>(null);
+  const [cloudMembers, setCloudMembers] = useState<CloudMemberInfo[]>([]);
+  const [cloudInvites, setCloudInvites] = useState<CloudInviteInfo[]>([]);
+  const [cloudInviteCodes, setCloudInviteCodes] = useState<CloudInviteCodeInfo[]>([]);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    const param = new URLSearchParams(window.location.search).get('invite') || '';
+    return normalizeInviteCodeKey(param);
+  });
+  const pendingInviteCodeRef = useRef<string>(pendingInviteCode);
+  const [cloudConnecting, setCloudConnecting] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   const applySnapshot = useCallback((snap: FullAppSnapshot) => {
     setBranches(snap.branches);
@@ -392,6 +466,457 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
   }, [applySnapshot, notify]);
 
+  const refreshCloudRoster = useCallback(async () => {
+    if (!cloudWorkspace || !cloudMember) return;
+    try {
+      const roster = await loadWorkspaceRoster(cloudWorkspace.workspaceId, cloudMember.role, cloudMember);
+      setCloudMembers(roster.members);
+      setCloudInvites(roster.invites);
+      setCloudInviteCodes(roster.inviteCodes);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'تعذر تحميل قائمة الأجهزة والإيميلات');
+    }
+  }, [cloudWorkspace, cloudMember]);
+
+  // Firebase Auth Readiness Gate + Automatic Workspace Resolution (Unified, Independent Emails & Free Invite Codes)
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      setCloudFirebaseUser(fbUser);
+      if (!fbUser) {
+        setCloudWorkspace(null);
+        setCloudMember(null);
+        setCloudMembers([]);
+        setCloudInvites([]);
+        setCloudInviteCodes([]);
+        setCloudError(null);
+        knownCloudKeysRef.current.clear();
+        setCloudAuthReady(true);
+        return;
+      }
+
+      setCloudConnecting(true);
+      setCloudError(null);
+      try {
+        let resolvedWorkspace: CloudWorkspaceInfo;
+        let resolvedMember: CloudMemberInfo;
+        let createdNewWorkspace = false;
+        let inviteRedeemError: string | null = null;
+
+        const queuedCode = pendingInviteCodeRef.current;
+        if (queuedCode) {
+          try {
+            const joined = await joinWorkspaceByInviteCode(fbUser, queuedCode);
+            resolvedWorkspace = joined.workspace;
+            resolvedMember = joined.member;
+            pendingInviteCodeRef.current = '';
+            setPendingInviteCode('');
+            if (typeof window !== 'undefined' && window.location.search.includes('invite=')) {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('invite');
+              window.history.replaceState({}, '', url.toString());
+            }
+          } catch (codeErr) {
+            inviteRedeemError = codeErr instanceof Error ? codeErr.message : 'تعذر تفعيل كود الدعوة';
+            const fallback = await resolveOrCreateCloudWorkspace(fbUser);
+            resolvedWorkspace = fallback.workspace;
+            resolvedMember = fallback.member;
+            createdNewWorkspace = fallback.createdNewWorkspace;
+          }
+        } else {
+          const fallback = await resolveOrCreateCloudWorkspace(fbUser);
+          resolvedWorkspace = fallback.workspace;
+          resolvedMember = fallback.member;
+          createdNewWorkspace = fallback.createdNewWorkspace;
+        }
+
+        if (!active) return;
+        setCloudWorkspace(resolvedWorkspace);
+        setCloudMember(resolvedMember);
+        if (inviteRedeemError) {
+          setCloudError(inviteRedeemError);
+        }
+
+        const localSnap = await readCurrentSnapshotDB();
+        if (createdNewWorkspace) {
+          await pushSnapshotToFirestore(
+            resolvedWorkspace.workspaceId,
+            fbUser.uid,
+            localSnap,
+            knownCloudKeysRef.current
+          );
+          if (localSnap.syncQueue.length > 0) {
+            const ack = await markOutboxItemsSyncedDB(localSnap.syncQueue.map((q) => q.id));
+            if (active) setSyncQueue(ack.remainingQueue);
+          }
+        } else {
+          if (localSnap.syncQueue.length > 0) {
+            await pushQueueItemsToFirestore(
+              resolvedWorkspace.workspaceId,
+              fbUser.uid,
+              localSnap.syncQueue,
+              knownCloudKeysRef.current
+            );
+            const ack = await markOutboxItemsSyncedDB(localSnap.syncQueue.map((q) => q.id));
+            if (active) setSyncQueue(ack.remainingQueue);
+          }
+          const pullRes = await pullAndMergeFromFirestore(
+            resolvedWorkspace.workspaceId,
+            knownCloudKeysRef.current
+          );
+          if (!active) return;
+          if (pullRes.recordCount === 0) {
+            await pushSnapshotToFirestore(
+              resolvedWorkspace.workspaceId,
+              fbUser.uid,
+              localSnap,
+              knownCloudKeysRef.current
+            );
+          } else if (pullRes.changed && pullRes.snapshot) {
+            applyRemoteSnapshotPreservingSession(pullRes.snapshot);
+          }
+        }
+
+        const roster = await loadWorkspaceRoster(
+          resolvedWorkspace.workspaceId,
+          resolvedMember.role,
+          resolvedMember
+        );
+        if (active) {
+          setCloudMembers(roster.members);
+          setCloudInvites(roster.invites);
+          setCloudInviteCodes(roster.inviteCodes);
+        }
+      } catch (err) {
+        if (active) {
+          setCloudError(err instanceof Error ? err.message : 'تعذر تهيئة المزامنة السحابية');
+        }
+      } finally {
+        if (active) {
+          setCloudConnecting(false);
+          setCloudAuthReady(true);
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [applyRemoteSnapshotPreservingSession]);
+
+  // Real-Time Firestore Listener (gated cleanly on authReady + authenticated user + resolved workspace)
+  const cloudUid = cloudFirebaseUser?.uid;
+  const cloudWorkspaceId = cloudWorkspace?.workspaceId;
+  useEffect(() => {
+    if (!cloudAuthReady || !cloudUid || !cloudWorkspaceId) return;
+    const unsubscribe = subscribeWorkspaceRecords(
+      cloudWorkspaceId,
+      knownCloudKeysRef.current,
+      (res) => {
+        if (res.changed && res.snapshot) {
+          applyRemoteSnapshotPreservingSession(res.snapshot);
+        } else if (res.lastSyncedAt) {
+          setSettings((prev) =>
+            prev.lastSyncedAt === res.lastSyncedAt ? prev : {...prev, lastSyncedAt: res.lastSyncedAt}
+          );
+        }
+      },
+      (err) => {
+        setCloudError(err.message);
+      }
+    );
+    return unsubscribe;
+  }, [cloudAuthReady, cloudUid, cloudWorkspaceId, applyRemoteSnapshotPreservingSession]);
+
+  const joinCloudWithInviteCode = useCallback(
+    async (inviteCode: string): Promise<boolean> => {
+      const cleanCode = normalizeInviteCodeKey(inviteCode);
+      if (!cloudFirebaseUser) {
+        pendingInviteCodeRef.current = cleanCode;
+        setPendingInviteCode(cleanCode);
+        setCloudConnecting(true);
+        setCloudError(null);
+        try {
+          await signInWithGoogle();
+          notify('تم تسجيل الدخول وجاري الانضمام بكود الدعوة...');
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google';
+          setCloudError(msg);
+          notify(msg, 'error');
+          return false;
+        } finally {
+          setCloudConnecting(false);
+        }
+      }
+
+      setCloudConnecting(true);
+      setCloudError(null);
+      try {
+        const joined = await joinWorkspaceByInviteCode(cloudFirebaseUser, cleanCode);
+        knownCloudKeysRef.current.clear();
+        setCloudWorkspace(joined.workspace);
+        setCloudMember(joined.member);
+        pendingInviteCodeRef.current = '';
+        setPendingInviteCode('');
+        const pullRes = await pullAndMergeFromFirestore(
+          joined.workspace.workspaceId,
+          knownCloudKeysRef.current
+        );
+        if (pullRes.changed && pullRes.snapshot) {
+          applyRemoteSnapshotPreservingSession(pullRes.snapshot);
+        }
+        const roster = await loadWorkspaceRoster(
+          joined.workspace.workspaceId,
+          joined.member.role,
+          joined.member
+        );
+        setCloudMembers(roster.members);
+        setCloudInvites(roster.invites);
+        setCloudInviteCodes(roster.inviteCodes);
+        notify(`تم الانضمام للمزامنة المجانية عبر كود الدعوة (${cleanCode}) وتحديث كافة البيانات بنجاح`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر الانضمام بكود الدعوة';
+        setCloudError(msg);
+        notify(msg, 'error');
+        return false;
+      } finally {
+        setCloudConnecting(false);
+      }
+    },
+    [cloudFirebaseUser, applyRemoteSnapshotPreservingSession, notify]
+  );
+
+  const connectCloudGoogle = useCallback(
+    async (inviteCode?: string) => {
+      const cleanCode = inviteCode ? normalizeInviteCodeKey(inviteCode) : '';
+      if (cleanCode) {
+        pendingInviteCodeRef.current = cleanCode;
+        setPendingInviteCode(cleanCode);
+      }
+      setCloudConnecting(true);
+      setCloudError(null);
+      try {
+        await signInWithGoogle();
+        notify(
+          cleanCode
+            ? `تم ربط الحساب وجاري التفعيل بكود الدعوة (${cleanCode})`
+            : 'تم ربط حساب Google للمزامنة السحابية المجانية بين الأجهزة بنجاح'
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر Google';
+        setCloudError(msg);
+        notify(msg, 'error');
+      } finally {
+        setCloudConnecting(false);
+      }
+    },
+    [notify]
+  );
+
+  const disconnectCloudGoogle = useCallback(async () => {
+    try {
+      await signOutGoogle();
+      setCloudWorkspace(null);
+      setCloudMember(null);
+      setCloudMembers([]);
+      setCloudInvites([]);
+      setCloudInviteCodes([]);
+      knownCloudKeysRef.current.clear();
+      notify('تم فصل المزامنة السحابية عن هذا الجهاز (مع بقاء البيانات المحلية)');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذر تسجيل الخروج السحابي', 'error');
+    }
+  }, [notify]);
+
+  const joinCloudWorkspaceById = useCallback(
+    async (workspaceId: string): Promise<boolean> => {
+      if (!cloudFirebaseUser) {
+        notify('يرجى ربط حساب Google أولاً', 'warning');
+        return false;
+      }
+      setCloudConnecting(true);
+      setCloudError(null);
+      try {
+        const joined = await joinWorkspaceById(cloudFirebaseUser, workspaceId);
+        knownCloudKeysRef.current.clear();
+        setCloudWorkspace(joined.workspace);
+        setCloudMember(joined.member);
+        const pullRes = await pullAndMergeFromFirestore(
+          joined.workspace.workspaceId,
+          knownCloudKeysRef.current
+        );
+        if (pullRes.changed && pullRes.snapshot) {
+          applyRemoteSnapshotPreservingSession(pullRes.snapshot);
+        }
+        const roster = await loadWorkspaceRoster(
+          joined.workspace.workspaceId,
+          joined.member.role,
+          joined.member
+        );
+        setCloudMembers(roster.members);
+        setCloudInvites(roster.invites);
+        setCloudInviteCodes(roster.inviteCodes);
+        notify(`تم الانضمام لمساحة العمل المشتركة (${joined.workspace.workspaceId}) ومزامنة كافة البيانات بنجاح`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر الانضمام لمساحة العمل';
+        setCloudError(msg);
+        notify(msg, 'error');
+        return false;
+      } finally {
+        setCloudConnecting(false);
+      }
+    },
+    [cloudFirebaseUser, applyRemoteSnapshotPreservingSession, notify]
+  );
+
+  const createCloudInviteCode = useCallback(
+    async (params: {
+      customCode?: string;
+      role: 'admin' | 'member';
+      branchScopeId: string;
+      maxUses?: number;
+    }): Promise<CloudInviteCodeInfo | null> => {
+      if (!cloudFirebaseUser || !cloudWorkspace) {
+        notify('يرجى تفعيل المزامنة السحابية أولاً', 'warning');
+        return null;
+      }
+      try {
+        const created = await createWorkspaceInviteCode({
+          workspaceId: cloudWorkspace.workspaceId,
+          workspaceName: cloudWorkspace.name,
+          customCode: params.customCode,
+          role: params.role,
+          branchScopeId: params.branchScopeId,
+          maxUses: params.maxUses,
+          createdByUid: cloudFirebaseUser.uid,
+        });
+        await refreshCloudRoster();
+        notify(`تم إنشاء كود الدعوة المجاني (${created.code}) بنجاح — انسخه وأرسله لأي جهاز`);
+        return created;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر إنشاء كود الدعوة';
+        setCloudError(msg);
+        notify(msg, 'error');
+        return null;
+      }
+    },
+    [cloudFirebaseUser, cloudWorkspace, refreshCloudRoster, notify]
+  );
+
+  const toggleCloudInviteCode = useCallback(
+    async (codeKey: string, active: boolean) => {
+      try {
+        await toggleWorkspaceInviteCode(codeKey, active);
+        await refreshCloudRoster();
+        notify(active ? `تم تفعيل كود الدعوة (${codeKey})` : `تم إيقاف كود الدعوة (${codeKey})`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'تعذر تحديث حالة كود الدعوة', 'error');
+      }
+    },
+    [refreshCloudRoster, notify]
+  );
+
+  const deleteCloudInviteCode = useCallback(
+    async (codeKey: string) => {
+      try {
+        await deleteWorkspaceInviteCode(codeKey);
+        await refreshCloudRoster();
+        notify(`تم حذف كود الدعوة (${codeKey})`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'تعذر حذف كود الدعوة', 'error');
+      }
+    },
+    [refreshCloudRoster, notify]
+  );
+
+  const inviteCloudEmail = useCallback(
+    async (email: string, role: 'admin' | 'member', branchScopeId: string): Promise<boolean> => {
+      if (!cloudFirebaseUser || !cloudWorkspace) {
+        notify('يرجى تفعيل المزامنة السحابية أولاً', 'warning');
+        return false;
+      }
+      try {
+        await inviteAuthorizedEmail({
+          workspaceId: cloudWorkspace.workspaceId,
+          workspaceName: cloudWorkspace.name,
+          email,
+          role,
+          branchScopeId,
+          invitedByUid: cloudFirebaseUser.uid,
+        });
+        await refreshCloudRoster();
+        notify(`تمت إضافة البريد (${email.trim().toLowerCase()}) للمزامنة المشتركة بين الأجهزة`);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'تعذر إضافة البريد المصرح له';
+        setCloudError(msg);
+        notify(msg, 'error');
+        return false;
+      }
+    },
+    [cloudFirebaseUser, cloudWorkspace, refreshCloudRoster, notify]
+  );
+
+  const revokeCloudInvite = useCallback(
+    async (emailKey: string) => {
+      if (!cloudWorkspace) return;
+      try {
+        await revokeAuthorizedEmail(cloudWorkspace.workspaceId, emailKey);
+        await refreshCloudRoster();
+        notify('تم إلغاء دعوة البريد الإلكتروني');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'تعذر إلغاء الدعوة', 'error');
+      }
+    },
+    [cloudWorkspace, refreshCloudRoster, notify]
+  );
+
+  const removeCloudMember = useCallback(
+    async (memberUid: string) => {
+      if (!cloudWorkspace) return;
+      try {
+        await removeWorkspaceMember(cloudWorkspace.workspaceId, memberUid);
+        await refreshCloudRoster();
+        notify('تم إيقاف مزامنة الجهاز/المستخدم المحدد فوراً');
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'تعذر إيقاف العضو', 'error');
+      }
+    },
+    [cloudWorkspace, refreshCloudRoster, notify]
+  );
+
+  const pushFullLocalToCloud = useCallback(async () => {
+    if (!cloudFirebaseUser || !cloudWorkspace) {
+      notify('يرجى ربط حساب Google للمزامنة السحابية أولاً', 'warning');
+      return;
+    }
+    setIsSyncing(true);
+    try {
+      const snap = await readCurrentSnapshotDB();
+      await pushSnapshotToFirestore(
+        cloudWorkspace.workspaceId,
+        cloudFirebaseUser.uid,
+        snap,
+        knownCloudKeysRef.current
+      );
+      if (snap.syncQueue.length > 0) {
+        const ack = await markOutboxItemsSyncedDB(snap.syncQueue.map((q) => q.id));
+        setSyncQueue(ack.remainingQueue);
+      }
+      notify('تم رفع النسخة المحلية الكاملة إلى السحابة لجميع الأجهزة المرتبطة');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'تعذر رفع النسخة السحابية';
+      setCloudError(msg);
+      notify(msg, 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [cloudFirebaseUser, cloudWorkspace, notify]);
+
   const syncNow = useCallback(
     async (options?: {silent?: boolean; forceFull?: boolean}) => {
       const isSilent = Boolean(options && typeof options === 'object' && options.silent);
@@ -411,9 +936,69 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         let pushedCount = 0;
         let lastSyncTimestamp = settings.lastSyncedAt;
 
+        // Primary Cloud Multi-Device Sync (Firebase Firestore — Unified & Independent Emails)
+        if (cloudFirebaseUser && cloudWorkspace) {
+          try {
+            if (syncQueue.length > 0) {
+              pushedCount = await pushQueueItemsToFirestore(
+                cloudWorkspace.workspaceId,
+                cloudFirebaseUser.uid,
+                syncQueue,
+                knownCloudKeysRef.current
+              );
+              const ack = await markOutboxItemsSyncedDB(syncQueue.map((q) => q.id));
+              setSyncQueue(ack.remainingQueue);
+              lastSyncTimestamp = ack.lastSyncedAt;
+            }
+            const cloudPull = await pullAndMergeFromFirestore(
+              cloudWorkspace.workspaceId,
+              knownCloudKeysRef.current
+            );
+            if (cloudPull.changed && cloudPull.snapshot) {
+              applyRemoteSnapshotPreservingSession(cloudPull.snapshot);
+            } else {
+              const finalAt = cloudPull.lastSyncedAt || lastSyncTimestamp;
+              if (finalAt) {
+                setSettings((prev) => (prev.lastSyncedAt === finalAt ? prev : {...prev, lastSyncedAt: finalAt}));
+              }
+            }
+            setCloudError(null);
+            if (!isSilent) {
+              if (pushedCount > 0 && cloudPull.changed) {
+                notify(`تمت مزامنة ${pushedCount} عملية وتحديث البيانات من السحابة بنجاح`);
+              } else if (pushedCount > 0) {
+                notify(`تم رفع ومزامنة ${pushedCount} عملية إلى السحابة لجميع الأجهزة`);
+              } else if (cloudPull.changed) {
+                notify('تم جلب أحدث التعديلات السحابية من الأجهزة الأخرى بنجاح');
+              } else {
+                notify('البيانات السحابية متطابقة ومحدثة عبر جميع الأجهزة');
+              }
+            }
+            return;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'تعذرت المزامنة السحابية';
+            setCloudError(msg);
+            if (!isSilent) {
+              notify(msg, 'warning');
+            }
+            return;
+          }
+        }
+
+        // Local Express / Custom Server Fallback when cloud account is not signed in
+        if (isSilent && localServerUnavailableRef.current) {
+          return;
+        }
+        if (!isSilent) {
+          localServerUnavailableRef.current = false;
+        }
+
         if (syncQueue.length > 0) {
           const pushRes = await syncPendingWithServer(syncQueue, settings);
           if (!pushRes.ok) {
+            if (pushRes.serverUnavailable) {
+              localServerUnavailableRef.current = true;
+            }
             if (!isSilent) {
               notify(pushRes.error || 'تعذرت المزامنة مع الخادم', 'warning');
             }
@@ -427,11 +1012,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
         const pullRes = await pullAndMergeFromServer(settings.customSyncUrl, {forceFull: !isSilent || forceFull});
         if (!pullRes.ok) {
+          if (pullRes.serverUnavailable) {
+            localServerUnavailableRef.current = true;
+          }
           if (!isSilent) {
             notify(pullRes.error || 'تعذر سحب التحديثات من الخادم', 'warning');
           }
           return;
         }
+        localServerUnavailableRef.current = false;
 
         if (pullRes.changed && pullRes.snapshot) {
           applyRemoteSnapshotPreservingSession(pullRes.snapshot);
@@ -456,7 +1045,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         if (!isSilent) setIsSyncing(false);
       }
     },
-    [syncQueue, settings, notify, applyRemoteSnapshotPreservingSession]
+    [syncQueue, settings, cloudFirebaseUser, cloudWorkspace, notify, applyRemoteSnapshotPreservingSession]
   );
 
   // Fast outbox push when user saves/edits offline or online changes
@@ -469,7 +1058,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
   }, [isOnline, syncQueue.length, loading, syncNow]);
 
-  // Initial sync on load (even on LoginScreen so new users/passwords work immediately on other devices) + background multi-device polling
+  // Initial sync on load + background polling fallback when not using live Firestore listener
   useEffect(() => {
     if (loading || !isOnline) return;
     if (!initialSyncDoneRef.current) {
@@ -478,7 +1067,9 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
     const intervalId = setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void syncNow({silent: true});
+        if (!cloudFirebaseUser || syncQueue.length > 0) {
+          void syncNow({silent: true});
+        }
       }
     }, 10000);
 
@@ -495,7 +1086,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       window.removeEventListener('focus', handleResumeSync);
       document.removeEventListener('visibilitychange', handleResumeSync);
     };
-  }, [loading, isOnline, syncNow]);
+  }, [loading, isOnline, cloudFirebaseUser, syncQueue.length, syncNow]);
 
   const getRateForCurrency = useCallback(
     (currency: CurrencyCode) => getExchangeRateToBaseYer(currency, exchangeRates),
@@ -558,25 +1149,45 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     identifier: string,
     password: string
   ): Promise<{ok: boolean; error?: string; user?: UserAccount}> => {
-    const cleanId = identifier.trim().toLowerCase();
+    const cleanRaw = normalizeDigits(identifier).trim();
+    const cleanId = cleanRaw.toLowerCase();
+    const cleanPhone = normalizePhoneForLogin(cleanRaw);
     const cleanPass = password.trim();
+    const normalizedPassDigits = normalizeDigits(cleanPass);
     if (!cleanId || !cleanPass) {
-      return {ok: false, error: 'يرجى إدخال اسم المستخدم (أو الرقم الوظيفي) وكلمة المرور'};
+      return {ok: false, error: 'يرجى إدخال رقم الجوال (أو اسم المستخدم / الرقم الوظيفي) وكلمة المرور'};
     }
-    const target = users.find(
-      (u) =>
+    const target = users.find((u) => {
+      if (
         u.username.toLowerCase() === cleanId ||
         (u.employeeCode && u.employeeCode.toLowerCase() === cleanId) ||
         u.fullName.trim().toLowerCase() === cleanId ||
         u.id.toLowerCase() === cleanId
-    );
+      ) {
+        return true;
+      }
+      if (cleanPhone.length >= 6) {
+        if (normalizePhoneForLogin(u.phone) === cleanPhone) return true;
+        if (u.staffId) {
+          const linked = staff.find((s) => s.id === u.staffId);
+          if (linked && normalizePhoneForLogin(linked.phone) === cleanPhone) return true;
+        }
+      }
+      return false;
+    });
     if (!target) {
-      return {ok: false, error: 'بيانات الدخول غير مطابقة — تحقق من اسم المستخدم أو الرقم الوظيفي'};
+      return {
+        ok: false,
+        error: 'بيانات الدخول غير مطابقة — تحقق من رقم الجوال أو اسم المستخدم أو الرقم الوظيفي',
+      };
     }
     if (!target.isActive) {
       return {ok: false, error: 'هذا الحساب موقوف حالياً من قِبل الإدارة — يرجى مراجعة المدير العام أو إدارة الفروع'};
     }
-    if (!verifyUserPassword(target, cleanPass)) {
+    const passwordMatches =
+      verifyUserPassword(target, cleanPass) ||
+      (normalizedPassDigits !== cleanPass && verifyUserPassword(target, normalizedPassDigits));
+    if (!passwordMatches) {
       return {ok: false, error: 'كلمة المرور غير صحيحة'};
     }
     const updated = await applyAuthenticatedUser(target, true);
@@ -641,12 +1252,25 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return;
     }
     const cleanUsername = user.username.trim();
+    const cleanPhone = normalizeDigits(user.phone || '').trim();
+    const cleanPhoneNorm = normalizePhoneForLogin(cleanPhone);
+
     const duplicateUsername = users.find(
       (u) => u.id !== user.id && u.username.trim().toLowerCase() === cleanUsername.toLowerCase()
     );
     if (duplicateUsername) {
       notify(`اسم الدخول (${cleanUsername}) مستخدم بالفعل لموظف آخر (${duplicateUsername.fullName}) — يُمنع مشاركة الحسابات`, 'error');
       return;
+    }
+
+    if (cleanPhoneNorm.length >= 6) {
+      const duplicatePhone = users.find(
+        (u) => u.id !== user.id && normalizePhoneForLogin(u.phone) === cleanPhoneNorm
+      );
+      if (duplicatePhone) {
+        notify(`رقم الجوال (${cleanPhone}) مرتبط بالفعل بحساب موظف آخر (${duplicatePhone.fullName}) — لكل موظف رقم جوال مستقل`, 'error');
+        return;
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -662,6 +1286,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const record: UserAccount = {
       ...user,
       username: cleanUsername,
+      phone: cleanPhone,
       pinCode: '',
       passwordHash,
       mustChangePassword,
@@ -675,10 +1300,11 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     if (record.staffId) {
       const linkedStaff = staff.find((s) => s.id === record.staffId);
-      if (linkedStaff && linkedStaff.linkedUserId !== record.id) {
+      if (linkedStaff && (linkedStaff.linkedUserId !== record.id || (cleanPhone && linkedStaff.phone !== cleanPhone))) {
         const updatedStaff: StaffMember = {
           ...linkedStaff,
           linkedUserId: record.id,
+          phone: cleanPhone || linkedStaff.phone,
           updatedAt: nowIso,
         };
         setStaff((prev) => prev.map((s) => (s.id === updatedStaff.id ? updatedStaff : s)));
@@ -706,6 +1332,9 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const updateSettings = async (partial: Partial<AppSettings>) => {
+    if (partial.customSyncUrl !== undefined && partial.customSyncUrl !== settings.customSyncUrl) {
+      localServerUnavailableRef.current = false;
+    }
     const merged: AppSettings = {...settings, ...partial};
     const nextEnabled: CurrencyCode[] = (['YER_NEW', 'YER', 'SAR', 'USD'] as CurrencyCode[]).filter(
       (c) => c === 'YER_NEW' || c === 'YER' || (merged.enabledCurrencies || ['YER_NEW', 'YER']).includes(c)
@@ -1974,12 +2603,28 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const saveStaff = async (member: StaffMember, silent = false) => {
-    const record = {...member, updatedAt: new Date().toISOString()};
+    const nowIso = new Date().toISOString();
+    const cleanPhone = normalizeDigits(member.phone || '').trim();
+    const record: StaffMember = {...member, phone: cleanPhone, updatedAt: nowIso};
     setStaff((prev) => {
       const exists = prev.some((s) => s.id === record.id);
       return exists ? prev.map((s) => (s.id === record.id ? record : s)) : [record, ...prev];
     });
     enqueueResult(await upsertRecordWithOutbox('staff', record));
+
+    if (record.linkedUserId && cleanPhone) {
+      const linkedUser = users.find((u) => u.id === record.linkedUserId);
+      const phoneNorm = normalizePhoneForLogin(cleanPhone);
+      const takenByOther =
+        phoneNorm.length >= 6 &&
+        users.some((u) => u.id !== record.linkedUserId && normalizePhoneForLogin(u.phone) === phoneNorm);
+      if (linkedUser && !takenByOther && linkedUser.phone !== cleanPhone) {
+        const updatedUser: UserAccount = {...linkedUser, phone: cleanPhone, updatedAt: nowIso};
+        setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+        enqueueResult(await upsertRecordWithOutbox('users', updatedUser));
+      }
+    }
+
     if (!silent) notify(`تم حفظ بيانات ${record.category === 'سائق' ? 'السائق' : 'الموظف'}: ${record.fullName}`);
   };
 
@@ -2341,7 +2986,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const restored = await restoreFullSnapshot(snapshot);
     applySnapshot(restored);
     await pushFullSnapshotToServer(restored, restored.settings.customSyncUrl);
-    notify('تمت استعادة النسخة الاحتياطية ومزامنتها مع الخادم لجميع الأجهزة بنجاح');
+    if (cloudFirebaseUser && cloudWorkspace) {
+      await pushSnapshotToFirestore(
+        cloudWorkspace.workspaceId,
+        cloudFirebaseUser.uid,
+        restored,
+        knownCloudKeysRef.current,
+        {overwriteRemovedWithTombstones: true}
+      );
+    }
+    notify('تمت استعادة النسخة الاحتياطية ومزامنتها مع الخادم والسحابة لجميع الأجهزة بنجاح');
   };
 
   const zeroSystemData = async (options?: {resetCurrenciesToYerOnly?: boolean}) => {
@@ -2352,6 +3006,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const zeroed = await zeroOperationalStores(options);
     applySnapshot(zeroed);
     await pushFullSnapshotToServer(zeroed, zeroed.settings.customSyncUrl);
+    if (cloudFirebaseUser && cloudWorkspace) {
+      await pushSnapshotToFirestore(
+        cloudWorkspace.workspaceId,
+        cloudFirebaseUser.uid,
+        zeroed,
+        knownCloudKeysRef.current,
+        {overwriteRemovedWithTombstones: true}
+      );
+    }
     notify('تم تصفير النظام وحذف كافة السجلات التشغيلية بنجاح — النظام جاهز للتشغيل الفعلي النظيف');
   };
 
@@ -2363,6 +3026,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const rebuilt = await rebuildOrgDirectoryDB();
     applySnapshot(rebuilt);
     await pushFullSnapshotToServer(rebuilt, rebuilt.settings.customSyncUrl);
+    if (cloudFirebaseUser && cloudWorkspace) {
+      await pushSnapshotToFirestore(
+        cloudWorkspace.workspaceId,
+        cloudFirebaseUser.uid,
+        rebuilt,
+        knownCloudKeysRef.current
+      );
+    }
     notify('تمت مزامنة الهيكل الإداري المحدث (17 موظفاً وإدارياً و5 فروع) مع الحفاظ على البيانات والملاحظات القائمة');
   };
 
@@ -2374,6 +3045,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const restored = await resetToSeedData();
     applySnapshot(restored);
     await pushFullSnapshotToServer(restored, restored.settings.customSyncUrl);
+    if (cloudFirebaseUser && cloudWorkspace) {
+      await pushSnapshotToFirestore(
+        cloudWorkspace.workspaceId,
+        cloudFirebaseUser.uid,
+        restored,
+        knownCloudKeysRef.current,
+        {overwriteRemovedWithTombstones: true}
+      );
+    }
     notify('تم تحميل البيانات التجريبية الشاملة ومزامنتها للفحص');
   };
 
@@ -2471,6 +3151,35 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         importSnapshot,
         zeroSystemData,
         resetDemoData,
+        cloudAuthReady,
+        cloudUser: cloudFirebaseUser
+          ? {
+              uid: cloudFirebaseUser.uid,
+              email: cloudFirebaseUser.email || '',
+              displayName: cloudFirebaseUser.displayName || cloudFirebaseUser.email || 'مستخدم Google',
+              photoURL: cloudFirebaseUser.photoURL,
+            }
+          : null,
+        cloudWorkspace,
+        cloudMember,
+        cloudMembers,
+        cloudInvites,
+        cloudInviteCodes,
+        pendingInviteCode,
+        cloudConnecting,
+        cloudError,
+        connectCloudGoogle,
+        disconnectCloudGoogle,
+        joinCloudWorkspaceById,
+        joinCloudWithInviteCode,
+        createCloudInviteCode,
+        toggleCloudInviteCode,
+        deleteCloudInviteCode,
+        inviteCloudEmail,
+        revokeCloudInvite,
+        removeCloudMember,
+        pushFullLocalToCloud,
+        refreshCloudRoster,
       }}
     >
       {children}

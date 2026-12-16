@@ -57,6 +57,7 @@ import {
 } from '../utils/excelImporter';
 import {convertToYer} from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
+import {NumericInput} from './NumericInput';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
 
@@ -215,12 +216,13 @@ export const TripsView: React.FC = () => {
   const handleConfirmBookingDiscount = async (e: React.FormEvent, printAfter = false) => {
     e.preventDefault();
     if (!discountTargetBooking) return;
-    const updated = await applyBookingDiscount(
+    const result = await applyBookingDiscount(
       discountTargetBooking.id,
       discountAmountInput,
       discountReasonInput
     );
-    if (!updated) return;
+    if (!result) return;
+    const updated = result.booking;
     setDiscountModalBookingId(null);
     if (printAfter && canPrint) {
       setPrintRequest({
@@ -260,11 +262,16 @@ export const TripsView: React.FC = () => {
     [bookings, selectedTrip]
   );
 
-  // Unassigned General Bookings Queue (Destination-only without trip/bus)
+  const [generalScopeFilter, setGeneralScopeFilter] = useState<'ALL' | 'CURRENT'>('ALL');
+
+  // Unassigned General Bookings Queue (Visible from ANY branch across the network)
   const generalBookingsQueue = useMemo(() => {
     return bookings.filter((b) => {
       if (b.tripId || b.status === 'ملغي') return false;
+      const isGeneral = b.bookingType === 'general' || !b.tripId;
+      if (!isGeneral) return false;
       if (
+        generalScopeFilter === 'CURRENT' &&
         scope !== 'ALL' &&
         b.branchId !== scope &&
         b.originBranchId !== scope &&
@@ -272,9 +279,9 @@ export const TripsView: React.FC = () => {
       ) {
         return false;
       }
-      return b.bookingType === 'general' || !b.tripId;
+      return true;
     });
-  }, [bookings, scope]);
+  }, [bookings, scope, generalScopeFilter]);
 
   const selectedTripParcels = useMemo(
     () => (selectedTrip ? parcels.filter((p) => p.tripId === selectedTrip.id) : []),
@@ -968,11 +975,22 @@ export const TripsView: React.FC = () => {
                 قائمة الحجز العام والركاب المسجلين بالمكتب حسب الوجهة ({generalBookingsQueue.length})
               </h2>
               <p className="text-[11px] text-slate-500">
-                حجز بالاسم والوجهة دون التقيد بباص أو رحلة مسبقاً — يُلحق الراكب بأقرب رحلة مغادرة.
+                يظهر الحجز العام من أي فرع لجميع الفروع — حجز بالاسم والوجهة دون التقيد بباص ويُلحق بأقرب رحلة مغادرة.
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {scope !== 'ALL' && (
+              <select
+                value={generalScopeFilter}
+                onChange={(e) => setGeneralScopeFilter(e.target.value as 'ALL' | 'CURRENT')}
+                aria-label="نطاق عرض الحجز العام"
+                className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-semibold text-[#0F2744]"
+              >
+                <option value="ALL">كل الفروع (ظهور عام مشترك)</option>
+                <option value="CURRENT">الحجوزات المرتبطة بفرعي فقط</option>
+              </select>
+            )}
             <StepHelpButton guideKey="general_booking_modal" label="تعليمات الحجز العام" variant="compact" />
             {canPrint && generalBookingsQueue.length > 0 && (
               <button
@@ -1038,10 +1056,15 @@ export const TripsView: React.FC = () => {
                       <div className="font-mono-num text-[11px] text-slate-500">{gb.passengerPhone}</div>
                     </td>
                     <td className="text-xs font-semibold">
-                      {branches.find((b) => b.id === (gb.originBranchId || gb.branchId))?.city || '—'} ←{' '}
-                      <span className="text-[#1D4ED8]">
-                        {branches.find((b) => b.id === gb.destinationBranchId)?.name || 'وجهة مفتوحة'}
-                      </span>
+                      <div>
+                        {branches.find((b) => b.id === (gb.originBranchId || gb.branchId))?.city || '—'} ←{' '}
+                        <span className="text-[#1D4ED8]">
+                          {branches.find((b) => b.id === gb.destinationBranchId)?.name || 'وجهة مفتوحة'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-medium text-slate-500 mt-0.5">
+                        فرع التسجيل: {branches.find((b) => b.id === gb.branchId)?.name || gb.branchId}
+                      </div>
                     </td>
                     <td className="text-xs">
                       <div className="font-mono-num font-bold">{formatMoney(gb.fareAmount, gb.currency)}</div>
@@ -2009,13 +2032,12 @@ export const TripsView: React.FC = () => {
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">رقم المقعد المقترح</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={1}
                   max={65}
                   value={assignSeatNumber}
-                  onChange={(e) => setAssignSeatNumber(Number(e.target.value))}
-                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  onValueChange={setAssignSeatNumber}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
@@ -2089,15 +2111,14 @@ export const TripsView: React.FC = () => {
                   <label className="block font-semibold text-slate-700 mb-1">
                     مبلغ الخصم الجديد ({discountTargetBooking.currency})
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
                     max={origFare}
                     step="any"
                     required
                     value={discountAmountInput}
-                    onChange={(e) => setDiscountAmountInput(Number(e.target.value))}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={setDiscountAmountInput}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
 
@@ -2355,14 +2376,13 @@ export const TripsView: React.FC = () => {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">مبلغ العهدة المسلمة</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
                     step="any"
                     required
                     value={custodyForm.openingAdvance}
-                    onChange={(e) => setCustodyForm({...custodyForm, openingAdvance: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={(val) => setCustodyForm({...custodyForm, openingAdvance: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
                 <div>
@@ -2589,25 +2609,23 @@ export const TripsView: React.FC = () => {
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">عدد المقاعد</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={4}
                   max={65}
                   value={tripForm.totalSeats}
-                  onChange={(e) => setTripForm({...tripForm, totalSeats: Number(e.target.value)})}
-                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  onValueChange={(val) => setTripForm({...tripForm, totalSeats: val})}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">التعرفة</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
                     step="any"
                     value={tripForm.baseFare}
-                    onChange={(e) => setTripForm({...tripForm, baseFare: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={(val) => setTripForm({...tripForm, baseFare: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
                 <div>
@@ -2825,13 +2843,12 @@ export const TripsView: React.FC = () => {
                     </div>
                     <div>
                       <label className="block font-semibold text-slate-700 mb-1">رقم المقعد</label>
-                      <input
-                        type="number"
+                      <NumericInput
                         min={1}
                         max={65}
                         value={ticketForm.seatNumber}
-                        onChange={(e) => setTicketForm({...ticketForm, seatNumber: Number(e.target.value)})}
-                        className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                        onValueChange={(val) => setTicketForm({...ticketForm, seatNumber: val})}
+                        className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                       />
                     </div>
                   </>
@@ -2855,13 +2872,11 @@ export const TripsView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-1.5">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">إجمالي الأجرة</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       step="any"
                       value={ticketForm.fareAmount}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
+                      onValueChange={(val) => {
                         setTicketForm({
                           ...ticketForm,
                           fareAmount: val,
@@ -2869,7 +2884,7 @@ export const TripsView: React.FC = () => {
                             ticketForm.cashPaymentMode === 'نقدي بالكامل' ? val : ticketForm.paidNowAmount,
                         });
                       }}
-                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                     />
                   </div>
                   <div>
@@ -2956,13 +2971,13 @@ export const TripsView: React.FC = () => {
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">المدفوع عند الإرسال/الحجز</label>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={ticketForm.fareAmount}
+                              step="any"
                               value={ticketForm.paidNowAmount}
-                              onChange={(e) => setTicketForm({...ticketForm, paidNowAmount: Number(e.target.value)})}
-                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num"
+                              onValueChange={(val) => setTicketForm({...ticketForm, paidNowAmount: val})}
+                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num text-right"
                             />
                           </div>
                           <div>
@@ -2997,13 +3012,13 @@ export const TripsView: React.FC = () => {
                           </div>
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">دفعة مقدمة الآن (إن وجدت)</label>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={ticketForm.fareAmount}
+                              step="any"
                               value={ticketForm.paidNowAmount}
-                              onChange={(e) => setTicketForm({...ticketForm, paidNowAmount: Number(e.target.value)})}
-                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num"
+                              onValueChange={(val) => setTicketForm({...ticketForm, paidNowAmount: val})}
+                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num text-right"
                             />
                           </div>
                         </div>

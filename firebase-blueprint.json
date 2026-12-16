@@ -1,0 +1,525 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Shared company synchronization workspace for Salim Transport branches and devices.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique workspace identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Workspace display name."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the workspace creator."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Normalized lowercase owner email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace was last updated."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "name",
+        "ownerId",
+        "ownerEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized device user inside a synchronization workspace.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Verified lowercase Google email."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the device operator."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "admin", "member"],
+          "description": "Workspace synchronization role."
+        },
+        "branchScopeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Branch code or ALL."
+        },
+        "joinedViaCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32,
+          "description": "Optional invite code key used when joining via invite code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when member joined."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last member update."
+        }
+      },
+      "required": [
+        "uid",
+        "workspaceId",
+        "email",
+        "displayName",
+        "role",
+        "branchScopeId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Email allowlist invitation enabling independent Google emails to join a shared workspace.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized deterministic email document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Invited Google account email in lowercase."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"],
+          "description": "Granted workspace role."
+        },
+        "branchScopeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Assigned branch or ALL."
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who issued the invite."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of invitation creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of invitation update."
+        }
+      },
+      "required": [
+        "emailKey",
+        "email",
+        "workspaceId",
+        "role",
+        "branchScopeId",
+        "invitedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceInviteCode": {
+      "title": "WorkspaceInviteCode",
+      "description": "Free reusable or single-use invite code enabling any verified Google account to join a workspace cleanly.",
+      "type": "object",
+      "properties": {
+        "codeKey": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Normalized uppercase code document ID."
+        },
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "description": "Human-readable shareable invite code."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target workspace ID."
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Workspace display title."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "member"],
+          "description": "Role granted upon code redemption."
+        },
+        "branchScopeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Branch scope granted upon code redemption."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the invite code can currently be redeemed."
+        },
+        "maxUses": {
+          "type": "integer",
+          "description": "Maximum allowed redemptions for this code."
+        },
+        "usedCount": {
+          "type": "integer",
+          "description": "Number of times this code has been redeemed."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of admin who generated the code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "codeKey",
+        "code",
+        "workspaceId",
+        "workspaceName",
+        "role",
+        "branchScopeId",
+        "active",
+        "maxUses",
+        "usedCount",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmailDirectoryPointer": {
+      "title": "EmailDirectoryPointer",
+      "description": "Zero-leakage lookup pointer allowing an independent invited Google email to discover its authorized workspace on sign-in.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Sanitized deterministic email key."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 160,
+          "description": "Normalized lowercase invited email."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authorized workspace ID."
+        },
+        "workspaceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Workspace display title."
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who created the pointer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "emailKey",
+        "email",
+        "workspaceId",
+        "workspaceName",
+        "invitedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserWorkspaceLink": {
+      "title": "UserWorkspaceLink",
+      "description": "Per-user private pointer recording the active workspace for cross-device unified-email restore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "User UID matching document ID."
+        },
+        "activeWorkspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Currently active synchronized workspace ID."
+        },
+        "joinedWorkspaceIds": {
+          "type": "array",
+          "description": "Bounded list of up to 10 workspace IDs joined by this account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "activeWorkspaceId",
+        "joinedWorkspaceIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceErpRecord": {
+      "title": "WorkspaceErpRecord",
+      "description": "Synchronized ERP entity record stored as a native Firestore map with soft-delete tombstone support.",
+      "type": "object",
+      "properties": {
+        "recordKey": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Composite collection and record key."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent workspace ID."
+        },
+        "collection": {
+          "type": "string",
+          "enum": [
+            "branches",
+            "trips",
+            "bookings",
+            "parcels",
+            "custodies",
+            "settlements",
+            "accounting",
+            "staff",
+            "contracts",
+            "violations",
+            "bonuses",
+            "payrolls",
+            "users",
+            "exchangeRates",
+            "settings"
+          ],
+          "description": "ERP collection name."
+        },
+        "recordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Logical ERP record ID."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Soft-delete tombstone flag for multi-device sync."
+        },
+        "clientUpdatedAt": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "description": "ISO-8601 modification timestamp for LWW merge."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Auth UID of original creator."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Auth UID of last writer."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map representing the ERP document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "recordKey",
+        "workspaceId",
+        "collection",
+        "recordId",
+        "deleted",
+        "clientUpdatedAt",
+        "ownerId",
+        "updatedByUid",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": {
+        "$ref": "#/entities/Workspace"
+      },
+      "description": "Synchronization workspaces owned by verified administrators."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceMember"
+      },
+      "description": "Authorized device accounts participating in a workspace."
+    },
+    "/workspaces/{workspaceId}/invites/{emailKey}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceInvite"
+      },
+      "description": "Allowlisted independent Google email invitations for a workspace."
+    },
+    "/workspaces/{workspaceId}/records/{recordKey}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceErpRecord"
+      },
+      "description": "Real-time synchronized ERP documents and tombstones inside a workspace."
+    },
+    "/emailDirectory/{emailKey}": {
+      "schema": {
+        "$ref": "#/entities/EmailDirectoryPointer"
+      },
+      "description": "Single-document email-keyed pointers enabling automatic workspace discovery for independent emails."
+    },
+    "/userWorkspaces/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserWorkspaceLink"
+      },
+      "description": "Private user workspace link storing active workspace ID across devices."
+    },
+    "/inviteCodes/{codeKey}": {
+      "schema": {
+        "$ref": "#/entities/WorkspaceInviteCode"
+      },
+      "description": "Zero-PII shareable invite codes for joining a workspace from any device."
+    }
+  }
+}

@@ -3,11 +3,13 @@ import type {
   AccountingEntry,
   BatchPrintType,
   BlankFormType,
+  BonusRecord,
   Branch,
   CurrencyCode,
   DriverCustody,
   EmploymentContract,
   Parcel,
+  PayrollSheet,
   StaffMember,
   TicketBooking,
   Trip,
@@ -711,6 +713,198 @@ export function renderBlankFormTemplate({blankType, paperMode}: BlankTemplatePar
         </div>
       );
 
+    case 'bonus_voucher':
+      return (
+        <div className="space-y-4 text-xs">
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th colSpan={4}>قرار وسند اعتماد وصرف مكافأة وحافز تشجيعي — نموذج فارغ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="font-semibold bg-slate-50">رقم السند / القرار</td>
+                <td className="h-9" />
+                <td className="font-semibold bg-slate-50">التاريخ / الشهر</td>
+                <td>____ / ____ / 202__ م (شهر: ________)</td>
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">الموظف / السائق</td>
+                <td className="h-9" />
+                <td className="font-semibold bg-slate-50">الرقم الوظيفي / الفرع</td>
+                <td className="h-9" />
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">نوع المكافأة</td>
+                <td colSpan={3}>☐ حافز أداء   ☐ مكافأة التزام   ☐ بدل رحلات إضافية   ☐ مكافأة استثنائية   ☐ عيدية/أخرى</td>
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">المبلغ والعملة</td>
+                <td>_______________________</td>
+                <td className="font-semibold bg-slate-50">العملة</td>
+                <td>{CURRENCY_CHECK_LINE}</td>
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">آلية الصرف</td>
+                <td colSpan={3}>☐ صرف فوري بسند صرف   ☐ ترحيل وإدراج في كشف الراتب الشهري</td>
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">المبرر والبيان</td>
+                <td colSpan={3} className="h-14" />
+              </tr>
+            </tbody>
+          </table>
+          <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+            <div className="border-t border-slate-400 pt-2">الشؤون الإدارية والموارد البشرية</div>
+            <div className="border-t border-slate-400 pt-2">توقيع المستفيد بالاستلام</div>
+            <div className="border-t border-slate-400 pt-2">اعتماد الإدارة العامة والمالية</div>
+          </div>
+        </div>
+      );
+
+    case 'payroll_sheet':
+      return (
+        <div className="space-y-4 text-xs">
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th colSpan={4}>كشف استحقاق وصرف المرتبات الشهرية — نموذج فارغ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="font-semibold bg-slate-50">رقم الكشف</td>
+                <td className="h-8" />
+                <td className="font-semibold bg-slate-50">الشهر / الفترة</td>
+                <td>________ / 202__ م</td>
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">الفرع / النطاق</td>
+                <td className="h-8" />
+                <td className="font-semibold bg-slate-50">العملة</td>
+                <td>{CURRENCY_CHECK_LINE}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th>م</th>
+                <th>الرقم الوظيفي</th>
+                <th>الاسم الكامل</th>
+                <th>الراتب الأساسي</th>
+                <th>المكافآت (+)</th>
+                <th>البدلات (+)</th>
+                <th>الجزاءات (−)</th>
+                <th>سلف/أخرى (−)</th>
+                <th>الصافي المستحق</th>
+                <th>التوقيع</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({length: 10}, (_, i) => (
+                <tr key={i}>
+                  <td className="font-mono-num text-center h-8">{i + 1}</td>
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={3}>الإجمالي العام للكشف</td>
+                <td />
+                <td />
+                <td />
+                <td />
+                <td />
+                <td />
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+          <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+            <div className="border-t border-slate-400 pt-2">إعداد الموارد البشرية</div>
+            <div className="border-t border-slate-400 pt-2">مراجعة الحسابات والرقابة</div>
+            <div className="border-t border-slate-400 pt-2">اعتماد المدير العام</div>
+          </div>
+        </div>
+      );
+
+    case 'account_statement':
+      return (
+        <div className="space-y-4 text-xs">
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th colSpan={4}>كشف حساب تفصيلي (عميل / موظف / سائق) — نموذج فارغ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="font-semibold bg-slate-50">الاسم / الحساب</td>
+                <td className="h-8" />
+                <td className="font-semibold bg-slate-50">رقم الهاتف / الكود</td>
+                <td className="h-8" />
+              </tr>
+              <tr>
+                <td className="font-semibold bg-slate-50">الفترة من — إلى</td>
+                <td>____/____/202__ إلى ____/____/202__</td>
+                <td className="font-semibold bg-slate-50">العملة</td>
+                <td>{CURRENCY_CHECK_LINE}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table className="erp-table">
+            <thead>
+              <tr>
+                <th>التاريخ</th>
+                <th>المصدر / السند</th>
+                <th>المرجع</th>
+                <th>البيان التفصيلي</th>
+                <th>مدين (+)</th>
+                <th>دائن (−)</th>
+                <th>الرصيد</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({length: 12}, (_, i) => (
+                <tr key={i}>
+                  <td className="h-7" />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                  <td />
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td colSpan={4}>الإجمالي والرصيد الختامي</td>
+                <td />
+                <td />
+                <td />
+              </tr>
+            </tfoot>
+          </table>
+          <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+            <div className="border-t border-slate-400 pt-2">المحاسب المختص</div>
+            <div className="border-t border-slate-400 pt-2">توقيع صاحب الحساب بالمطابقة</div>
+            <div className="border-t border-slate-400 pt-2">اعتماد الرقابة المالية</div>
+          </div>
+        </div>
+      );
+
     case 'branch_record':
     default:
       return (
@@ -775,10 +969,12 @@ interface BatchPrintData {
   staff: StaffMember[];
   contracts: EmploymentContract[];
   violations: ViolationRecord[];
+  bonuses?: BonusRecord[];
+  payrolls?: PayrollSheet[];
 }
 
 export function renderBatchPrintDocument(data: BatchPrintData): React.ReactNode {
-  const {batchType, recordIds, branches, trips, bookings, parcels, custodies, settlements, accounting, staff, contracts, violations} = data;
+  const {batchType, recordIds, branches, trips, bookings, parcels, custodies, settlements, accounting, staff, contracts, violations, bonuses = [], payrolls = []} = data;
   const getBranchName = (id?: string) => branches.find((b) => b.id === id)?.name || id || '—';
   const filterByIds = <T extends {id: string}>(list: T[]): T[] => {
     if (!recordIds || recordIds.length === 0) return list;
@@ -1266,6 +1462,99 @@ export function renderBatchPrintDocument(data: BatchPrintData): React.ReactNode 
               })}
             </tfoot>
           </table>
+        </div>
+      );
+    }
+
+    case 'bonuses': {
+      const list = filterByIds(bonuses);
+      if (list.length === 0) return <p className="text-center py-6 text-slate-500">لا توجد مكافآت محددة للطباعة.</p>;
+      return (
+        <div className="space-y-3 text-xs">
+          {list.map((b, idx) => (
+            <div
+              key={b.id}
+              className="border-2 border-[#0F2744] rounded-lg p-3 space-y-2 bg-white"
+              style={{breakInside: 'avoid'}}
+            >
+              <div className="flex items-center justify-between bg-slate-100 px-3 py-1.5 rounded border border-slate-300">
+                <span className="font-bold text-[#0F2744]">
+                  #{idx + 1} · سند مكافأة <span className="font-mono-num">{b.bonusNumber}</span> — {b.staffName}
+                </span>
+                <span className="font-mono-num font-bold text-emerald-700">
+                  {formatMoney(b.amount, b.currency)} · {b.status}
+                </span>
+              </div>
+              <table className="erp-table">
+                <tbody>
+                  <tr>
+                    <td className="font-semibold bg-slate-50">التاريخ / الشهر</td>
+                    <td className="font-mono-num">{b.date} ({b.month}) — {getBranchName(b.branchId)}</td>
+                    <td className="font-semibold bg-slate-50">نوع المكافأة وآلية الصرف</td>
+                    <td>{b.bonusType} · {b.disbursementMode}</td>
+                  </tr>
+                  <tr>
+                    <td className="font-semibold bg-slate-50">المبرر</td>
+                    <td colSpan={3}>{b.reason}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    case 'payrolls': {
+      const list = filterByIds(payrolls);
+      if (list.length === 0) return <p className="text-center py-6 text-slate-500">لا توجد كشوفات مرتبات للطباعة.</p>;
+      return (
+        <div className="space-y-5 text-xs">
+          {list.map((sheet, idx) => (
+            <div
+              key={sheet.id}
+              className={`border-2 border-[#0F2744] rounded-lg p-3 space-y-2.5 bg-white ${
+                idx < list.length - 1 ? 'print-page-break' : ''
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between bg-[#0F2744] text-white px-3 py-2 rounded">
+                <span className="font-bold">
+                  كشف #{idx + 1}: {sheet.payrollNumber} — {sheet.title} ({sheet.month})
+                </span>
+                <span className="font-semibold">{sheet.status}</span>
+              </div>
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>م</th>
+                    <th>الموظف / السائق</th>
+                    <th>الفرع</th>
+                    <th>الأساسي</th>
+                    <th>مكافآت (+)</th>
+                    <th>بدلات (+)</th>
+                    <th>جزاءات (−)</th>
+                    <th>سلف/أخرى (−)</th>
+                    <th>الصافي</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sheet.lines.map((l, li) => (
+                    <tr key={l.staffId}>
+                      <td className="font-mono-num">{li + 1}</td>
+                      <td className="font-bold">{l.staffName}</td>
+                      <td>{l.branchName}</td>
+                      <td className="font-mono-num">{formatMoney(l.baseSalary, l.currency)}</td>
+                      <td className="font-mono-num text-emerald-700">{formatMoney(l.approvedBonuses, l.currency)}</td>
+                      <td className="font-mono-num">{formatMoney(l.overtimeOrAllowance, l.currency)}</td>
+                      <td className="font-mono-num text-red-700">{formatMoney(l.approvedPenalties, l.currency)}</td>
+                      <td className="font-mono-num text-red-700">{formatMoney(l.advancesOrOtherDeductions, l.currency)}</td>
+                      <td className="font-mono-num font-bold text-[#0F2744]">{formatMoney(l.netSalary, l.currency)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
         </div>
       );
     }

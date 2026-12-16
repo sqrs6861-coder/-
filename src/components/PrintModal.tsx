@@ -14,9 +14,12 @@ import {
   formatPaymentDetailLabel,
 } from '../utils/formatters';
 import {
+  buildBonusesPayrollReport,
   buildBranchesPeriodReport,
   buildBusesPeriodReport,
+  buildCustomerAccountStatement,
   buildCustodyPeriodReport,
+  buildEmployeeAccountStatement,
   buildFinancialAccountingReports,
   buildHrContractsReport,
   buildParcelsPeriodReport,
@@ -243,6 +246,8 @@ export const PrintModal: React.FC = () => {
     staff,
     contracts,
     violations,
+    bonuses,
+    payrolls,
     users,
     exchangeRates,
     settings,
@@ -298,7 +303,7 @@ export const PrintModal: React.FC = () => {
     }, 60);
 
     return () => clearTimeout(timer);
-  }, [printRequest, paperMode, bookings, parcels, settlements, accounting, custodies, trips, staff, contracts, violations]);
+  }, [printRequest, paperMode, bookings, parcels, settlements, accounting, custodies, trips, staff, contracts, violations, bonuses, payrolls]);
 
   // Synchronous user-activated direct printing with automatic iframe fallback & sandbox detection
   const executeDirectPrint = useCallback(() => {
@@ -420,6 +425,20 @@ export const PrintModal: React.FC = () => {
     if (printRequest.kind === 'violation_notice') {
       return violations.find((v) => v.id === printRequest.recordId)?.violationNumber || 'SLM-VIO';
     }
+    if (printRequest.kind === 'bonus_voucher') {
+      return bonuses.find((b) => b.id === printRequest.recordId)?.bonusNumber || 'SLM-BNS';
+    }
+    if (printRequest.kind === 'payroll_sheet') {
+      return payrolls.find((p) => p.id === printRequest.recordId)?.payrollNumber || 'SLM-PAY';
+    }
+    if (printRequest.kind === 'payslip') {
+      const sheet = payrolls.find((p) => p.id === printRequest.recordId);
+      const line = sheet?.lines.find((l) => l.staffId === printRequest.selectedStaffId);
+      return `${sheet?.payrollNumber || 'SLM-PAY'}-${line?.employeeCode || 'SLIP'}`;
+    }
+    if (printRequest.kind === 'account_statement') {
+      return `SLM-STMT-${(printRequest.statementMode || 'ACC').toUpperCase()}`;
+    }
     if (printRequest.kind === 'staff_driver_report') {
       const stf = staff.find((s) => s.id === (printRequest.selectedStaffId || printRequest.recordId));
       return `STF-${stf?.employeeCode || 'REPORT'}`;
@@ -437,7 +456,7 @@ export const PrintModal: React.FC = () => {
       return `SLM-BATCH-${(printRequest.batchPrintType || 'ALL').toUpperCase()}`;
     }
     return 'SLM-TEST-PRT';
-  }, [printRequest, parcels, bookings, trips, accounting, custodies, settlements, contracts, violations, staff]);
+  }, [printRequest, parcels, bookings, trips, accounting, custodies, settlements, contracts, violations, bonuses, payrolls, staff]);
 
   const handleDownloadPdf = async () => {
     if (!sheetRef.current || !printRequest) return;
@@ -849,8 +868,20 @@ export const PrintModal: React.FC = () => {
                 )}
               </div>
               <div className="space-y-1 font-bold">
+                {(parcel.discountAmount || 0) > 0 && (
+                  <>
+                    <div className="flex justify-between text-[11px] font-normal text-slate-600">
+                      <span>الأجرة الأساسية:</span>
+                      <span className="font-mono-num">{formatMoney(parcel.originalShippingFee ?? parcel.shippingFee + (parcel.discountAmount || 0), parcel.currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] font-semibold text-amber-800">
+                      <span>خصم معتمد ({parcel.discountVoucherNumber || 'خصم'}):</span>
+                      <span className="font-mono-num">− {formatMoney(parcel.discountAmount || 0, parcel.currency)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between">
-                  <span>أجرة النقل:</span>
+                  <span>صافي أجرة النقل:</span>
                   <span className="font-mono-num">{formatMoney(parcel.shippingFee, parcel.currency)}</span>
                 </div>
                 {parcel.codAmount > 0 && (
@@ -939,7 +970,14 @@ export const PrintModal: React.FC = () => {
                   <td>{parcel.description || '—'}</td>
                   <td className="font-mono-num">{parcel.quantity}</td>
                   <td className="font-mono-num">{parcel.weightKg}</td>
-                  <td className="font-mono-num font-bold">{formatMoney(parcel.shippingFee, parcel.currency)}</td>
+                  <td className="font-mono-num font-bold">
+                    {formatMoney(parcel.shippingFee, parcel.currency)}
+                    {(parcel.discountAmount || 0) > 0 && (
+                      <div className="text-[10px] font-normal text-amber-800">
+                        قبل الخصم: {formatMoney(parcel.originalShippingFee ?? parcel.shippingFee + (parcel.discountAmount || 0), parcel.currency)} · خصم: {formatMoney(parcel.discountAmount || 0, parcel.currency)}
+                      </div>
+                    )}
+                  </td>
                   <td className="font-mono-num font-bold">
                     {parcel.codAmount > 0 ? formatMoney(parcel.codAmount, parcel.currency) : '0'}
                   </td>
@@ -950,6 +988,17 @@ export const PrintModal: React.FC = () => {
                 </tr>
               </tbody>
             </table>
+
+            {(parcel.discountAmount || 0) > 0 && (
+              <div className="border border-amber-300 bg-amber-50 p-2.5 rounded text-[11px] text-amber-950">
+                <strong>إشعار خصم بعد إصدار البوليصة ({parcel.discountVoucherNumber || 'معتمد'}):</strong> تم اعتماد خصم قدره{' '}
+                <span className="font-mono-num font-bold">{formatMoney(parcel.discountAmount || 0, parcel.currency)}</span> من أصل{' '}
+                <span className="font-mono-num">{formatMoney(parcel.originalShippingFee ?? parcel.shippingFee + (parcel.discountAmount || 0), parcel.currency)}</span>{' '}
+                ليصبح الصافي <span className="font-mono-num font-bold">{formatMoney(parcel.shippingFee, parcel.currency)}</span>
+                {parcel.discountReason ? ` — السبب: ${parcel.discountReason}` : ''}
+                {parcel.discountAppliedBy ? ` (اعتماد: ${parcel.discountAppliedBy})` : ''}.
+              </div>
+            )}
 
             {parcel.branchArrivalConfirmed && (
               <div className="border border-blue-200 bg-blue-50 p-2.5 rounded text-[11px]">
@@ -1020,8 +1069,20 @@ export const PrintModal: React.FC = () => {
                 )}
               </div>
               <div className="space-y-1">
+                {(ticket.discountAmount || 0) > 0 && (
+                  <>
+                    <div className="flex justify-between text-[11px] text-slate-600">
+                      <span>الأجرة الأساسية:</span>
+                      <span className="font-mono-num">{formatMoney(ticket.originalFareAmount ?? ticket.fareAmount + (ticket.discountAmount || 0), ticket.currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-[11px] font-semibold text-amber-800">
+                      <span>خصم ({ticket.discountVoucherNumber || 'معتمد'}):</span>
+                      <span className="font-mono-num">− {formatMoney(ticket.discountAmount || 0, ticket.currency)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between font-bold text-sm">
-                  <span>الأجرة:</span>
+                  <span>صافي الأجرة:</span>
                   <span className="font-mono-num">{formatMoney(ticket.fareAmount, ticket.currency)}</span>
                 </div>
                 <div className="text-[11px] text-slate-700">{paymentDetail}</div>
@@ -1075,6 +1136,11 @@ export const PrintModal: React.FC = () => {
                   <td className="font-semibold bg-slate-50">قيمة التذكرة</td>
                   <td className="font-mono-num font-bold text-sm">
                     {formatMoney(ticket.fareAmount, ticket.currency)}
+                    {(ticket.discountAmount || 0) > 0 && (
+                      <div className="text-[10px] font-normal text-amber-800">
+                        أساسي: {formatMoney(ticket.originalFareAmount ?? ticket.fareAmount + (ticket.discountAmount || 0), ticket.currency)} · خصم: {formatMoney(ticket.discountAmount || 0, ticket.currency)}
+                      </div>
+                    )}
                   </td>
                   <td className="font-semibold bg-slate-50">تفاصيل الدفع والحالة</td>
                   <td className="font-bold">
@@ -1083,6 +1149,16 @@ export const PrintModal: React.FC = () => {
                 </tr>
               </tbody>
             </table>
+            {(ticket.discountAmount || 0) > 0 && (
+              <div className="border border-amber-300 bg-amber-50 p-2.5 rounded text-[11px] text-amber-950">
+                <strong>إشعار خصم بعد قطع التذكرة ({ticket.discountVoucherNumber || 'معتمد'}):</strong> قيمة الخصم{' '}
+                <span className="font-mono-num font-bold">{formatMoney(ticket.discountAmount || 0, ticket.currency)}</span> من أصل{' '}
+                <span className="font-mono-num">{formatMoney(ticket.originalFareAmount ?? ticket.fareAmount + (ticket.discountAmount || 0), ticket.currency)}</span>{' '}
+                — الصافي النهائي <span className="font-mono-num font-bold">{formatMoney(ticket.fareAmount, ticket.currency)}</span>
+                {ticket.discountReason ? ` · السبب: ${ticket.discountReason}` : ''}
+                {ticket.discountAppliedBy ? ` · اعتماد: ${ticket.discountAppliedBy}` : ''}
+              </div>
+            )}
             {ticket.alightingConfirmed && (
               <div className="border border-blue-200 bg-blue-50 p-2.5 rounded text-[11px]">
                 <strong>تأكيد النزول في فرع الوصول:</strong> تم تأكيد نزول الراكب بواسطة ({ticket.alightingConfirmedBy}) بتاريخ{' '}
@@ -2193,6 +2269,258 @@ export const PrintModal: React.FC = () => {
               <div className="border-t border-slate-400 pt-2">مُحرّر المخالفة ({vio.recordedBy})</div>
               <div className="border-t border-slate-400 pt-2">توقيع المخالف بالعلم والاستلام ({vio.staffName})</div>
               <div className="border-t border-slate-400 pt-2">اعتماد الإدارة والمحاسبة — مأرب</div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'bonus_voucher': {
+        const bonus = bonuses.find((b) => b.id === printRequest.recordId);
+        if (!bonus) return <p>لم يتم العثور على سجل المكافأة.</p>;
+        const member = staff.find((s) => s.id === bonus.staffId);
+        const linkedVoucher = bonus.accountingEntryId
+          ? accounting.find((a) => a.id === bonus.accountingEntryId)
+          : undefined;
+        return (
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-2 border-[#0F2744] bg-slate-50 p-3.5 rounded">
+              <div className="flex items-center gap-3">
+                <SalimBrandEmblem size={42} />
+                <div>
+                  <div className="font-display font-bold text-base text-[#0F2744]">
+                    قرار وسند صرف مكافأة / حافز — رقم {bonus.bonusNumber}
+                  </div>
+                  <div className="text-slate-600 mt-0.5">
+                    التاريخ: <span className="font-mono-num font-bold">{formatDayAndDateAr(bonus.date)}</span> · شهر الاستحقاق:{' '}
+                    <span className="font-mono-num font-bold">{bonus.month}</span> · الفرع: <strong>{getBranchName(bonus.branchId)}</strong>
+                  </div>
+                </div>
+              </div>
+              <div className="font-bold text-xs text-emerald-800 border border-emerald-300 bg-emerald-50 px-3 py-1 rounded">
+                {bonus.status}
+              </div>
+            </div>
+
+            <table className="erp-table">
+              <tbody>
+                <tr>
+                  <td className="font-semibold bg-slate-50 w-36">المستفيد (الموظف/السائق)</td>
+                  <td className="font-bold text-sm">{bonus.staffName}</td>
+                  <td className="font-semibold bg-slate-50 w-36">الكود الوظيفي والصفة</td>
+                  <td className="font-mono-num">{member ? `${member.employeeCode} — ${member.category}` : bonus.staffCategory}</td>
+                </tr>
+                <tr>
+                  <td className="font-semibold bg-slate-50">نوع المكافأة / الحافز</td>
+                  <td className="font-semibold">{bonus.bonusType}</td>
+                  <td className="font-semibold bg-slate-50">آلية الصرف</td>
+                  <td className="font-bold text-[#1D4ED8]">{bonus.disbursementMode}</td>
+                </tr>
+                <tr>
+                  <td className="font-semibold bg-slate-50">مبلغ المكافأة</td>
+                  <td className="font-mono-num font-bold text-base text-emerald-700">
+                    {formatMoney(bonus.amount, bonus.currency)}
+                  </td>
+                  <td className="font-semibold bg-slate-50">رقم السند / القيد المحاسبي</td>
+                  <td className="font-mono-num font-semibold">
+                    {linkedVoucher ? `${linkedVoucher.voucherNumber} (${linkedVoucher.voucherType})` : bonus.voucherNumber || 'مقيدة للاستحقاق'}
+                  </td>
+                </tr>
+                <tr>
+                  <td className="font-semibold bg-slate-50">مُصدر القرار</td>
+                  <td>{bonus.createdBy}</td>
+                  <td className="font-semibold bg-slate-50">الاعتماد المالي</td>
+                  <td>{bonus.approvedBy || 'بانتظار الاعتماد النهائي'}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div className="border border-slate-300 rounded p-3 bg-white space-y-1.5">
+              <div className="font-display font-bold text-sm text-[#0F2744]">مبرر وموضوع المكافأة:</div>
+              <p className="text-slate-800 leading-relaxed">{bonus.reason}</p>
+              {bonus.approvedAt && (
+                <p className="text-slate-600 text-[11px] border-t border-slate-200 pt-1.5 font-mono-num">
+                  تاريخ الاعتماد: {formatDayAndDateAr(bonus.approvedAt)}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-4 pt-8 text-center">
+              <div className="border-t border-slate-400 pt-2">إعداد الشؤون الإدارية ({bonus.createdBy})</div>
+              <div className="border-t border-slate-400 pt-2">توقيع المستفيد ({bonus.staffName})</div>
+              <div className="border-t border-slate-400 pt-2">اعتماد الإدارة والمحاسبة — مأرب</div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'payroll_sheet': {
+        const sheet = payrolls.find((p) => p.id === printRequest.recordId);
+        if (!sheet) return <p>لم يتم العثور على كشف المرتبات المطلوب.</p>;
+        const totalsByCur = CURRENCIES.map((cur) => {
+          const rows = sheet.lines.filter((l) => l.currency === cur);
+          return {
+            currency: cur,
+            count: rows.length,
+            base: rows.reduce((s, r) => s + r.baseSalary, 0),
+            bonuses: rows.reduce((s, r) => s + r.approvedBonuses, 0),
+            allowances: rows.reduce((s, r) => s + r.overtimeOrAllowance, 0),
+            penalties: rows.reduce((s, r) => s + r.approvedPenalties, 0),
+            otherDed: rows.reduce((s, r) => s + r.advancesOrOtherDeductions, 0),
+            net: rows.reduce((s, r) => s + r.netSalary, 0),
+          };
+        }).filter((c) => c.count > 0);
+
+        return (
+          <div className="space-y-4 text-xs">
+            <div className="border-2 border-[#0F2744] bg-slate-50 p-3 rounded flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-display font-bold text-base text-[#0F2744]">{sheet.title} — {sheet.payrollNumber}</div>
+                <div className="text-slate-600 mt-0.5 font-mono-num">
+                  شهر الاستحقاق: {sheet.month} · تاريخ التحرير: {formatDayAndDateAr(sheet.date)} · النطاق:{' '}
+                  {sheet.branchScopeId === 'ALL' ? 'كافة الفروع' : getBranchName(sheet.branchScopeId)}
+                </div>
+              </div>
+              <div className="text-left">
+                <div className="font-bold text-xs px-3 py-1 rounded bg-[#0F2744] text-white">{sheet.status}</div>
+                {sheet.voucherNumbers && sheet.voucherNumbers.length > 0 && (
+                  <div className="font-mono-num text-[10px] text-slate-600 mt-1">سندات الصرف: {sheet.voucherNumbers.join(' · ')}</div>
+                )}
+              </div>
+            </div>
+
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>الكود</th>
+                  <th>الموظف / السائق</th>
+                  <th>الفرع</th>
+                  <th>الأساسي</th>
+                  <th>مكافآت</th>
+                  <th>بدلات</th>
+                  <th>جزاءات (−)</th>
+                  <th>سلف/خصم (−)</th>
+                  <th>الصافي المستحق</th>
+                  <th>العملة</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sheet.lines.map((l) => (
+                  <tr key={l.staffId}>
+                    <td className="font-mono-num font-semibold">{l.employeeCode}</td>
+                    <td>
+                      <div className="font-bold">{l.staffName}</div>
+                      <div className="text-[10px] text-slate-500">{l.jobTitle}</div>
+                    </td>
+                    <td>{l.branchName}</td>
+                    <td className="font-mono-num">{formatNumber(l.baseSalary)}</td>
+                    <td className="font-mono-num text-emerald-700">{l.approvedBonuses > 0 ? formatNumber(l.approvedBonuses) : '—'}</td>
+                    <td className="font-mono-num">{l.overtimeOrAllowance > 0 ? formatNumber(l.overtimeOrAllowance) : '—'}</td>
+                    <td className="font-mono-num text-red-700">{l.approvedPenalties > 0 ? formatNumber(l.approvedPenalties) : '—'}</td>
+                    <td className="font-mono-num text-red-700">{l.advancesOrOtherDeductions > 0 ? formatNumber(l.advancesOrOtherDeductions) : '—'}</td>
+                    <td className="font-mono-num font-bold text-[#0F2744]">{formatNumber(l.netSalary)}</td>
+                    <td className="font-mono-num font-bold">{l.currency}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                {totalsByCur.map((c) => (
+                  <tr key={`pay-tot-${c.currency}`}>
+                    <td colSpan={3}>إجمالي ({CURRENCY_LABELS[c.currency].name} — {c.count} موظف)</td>
+                    <td className="font-mono-num">{formatNumber(c.base)}</td>
+                    <td className="font-mono-num text-emerald-700">{formatNumber(c.bonuses)}</td>
+                    <td className="font-mono-num">{formatNumber(c.allowances)}</td>
+                    <td className="font-mono-num text-red-700">{formatNumber(c.penalties)}</td>
+                    <td className="font-mono-num text-red-700">{formatNumber(c.otherDed)}</td>
+                    <td className="font-mono-num font-bold">{formatMoney(c.net, c.currency)}</td>
+                    <td className="font-mono-num">{c.currency}</td>
+                  </tr>
+                ))}
+              </tfoot>
+            </table>
+
+            {sheet.notes && (
+              <div className="border border-slate-300 bg-slate-50 p-2.5 rounded">
+                <strong>ملاحظات الكشف: </strong>{sheet.notes}
+              </div>
+            )}
+
+            <div className="grid grid-cols-3 gap-4 pt-6 text-center">
+              <div className="border-t border-slate-400 pt-2">إعداد الموارد البشرية ({sheet.preparedBy})</div>
+              <div className="border-t border-slate-400 pt-2">المراجعة المحاسبية</div>
+              <div className="border-t border-slate-400 pt-2">اعتماد الإدارة العامة ({sheet.approvedBy || 'مأرب'})</div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'payslip': {
+        const sheet = payrolls.find((p) => p.id === printRequest.recordId);
+        const line = sheet?.lines.find((l) => l.staffId === printRequest.selectedStaffId) || sheet?.lines[0];
+        if (!sheet || !line) return <p>لم يتم العثور على قسيمة الراتب المطلوبة.</p>;
+        const gross = (line.baseSalary || 0) + (line.approvedBonuses || 0) + (line.overtimeOrAllowance || 0);
+        const ded = (line.approvedPenalties || 0) + (line.advancesOrOtherDeductions || 0);
+        return (
+          <div className="space-y-4 text-xs">
+            <div className="border-2 border-[#0F2744] bg-slate-50 p-3 rounded flex justify-between items-center">
+              <div>
+                <div className="font-display font-bold text-base text-[#0F2744]">قسيمة راتب شهر {sheet.month} — {line.staffName}</div>
+                <div className="text-slate-600 font-mono-num">
+                  كشف: {sheet.payrollNumber} · الكود الوظيفي: {line.employeeCode} · الفرع: {line.branchName}
+                </div>
+              </div>
+              <div className="font-bold px-3 py-1 rounded bg-[#0F2744] text-white">{sheet.status}</div>
+            </div>
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>البند</th>
+                  <th>المستحقات (+)</th>
+                  <th>الاستقطاعات (−)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>الراتب الأساسي الشهري ({line.jobTitle})</td>
+                  <td className="font-mono-num font-bold">{formatMoney(line.baseSalary, line.currency)}</td>
+                  <td className="font-mono-num">—</td>
+                </tr>
+                <tr>
+                  <td>المكافآت والحوافز المعتمدة</td>
+                  <td className="font-mono-num text-emerald-700">{formatMoney(line.approvedBonuses, line.currency)}</td>
+                  <td className="font-mono-num">—</td>
+                </tr>
+                <tr>
+                  <td>بدلات / إضافي</td>
+                  <td className="font-mono-num">{formatMoney(line.overtimeOrAllowance, line.currency)}</td>
+                  <td className="font-mono-num">—</td>
+                </tr>
+                <tr>
+                  <td>خصومات المخالفات والجزاءات</td>
+                  <td className="font-mono-num">—</td>
+                  <td className="font-mono-num text-red-700">{formatMoney(line.approvedPenalties, line.currency)}</td>
+                </tr>
+                <tr>
+                  <td>سلف واستقطاعات أخرى</td>
+                  <td className="font-mono-num">—</td>
+                  <td className="font-mono-num text-red-700">{formatMoney(line.advancesOrOtherDeductions, line.currency)}</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td>الإجمالي وصافي الراتب المستحق للدفع</td>
+                  <td className="font-mono-num">{formatMoney(gross, line.currency)}</td>
+                  <td className="font-mono-num text-red-700">{formatMoney(ded, line.currency)}</td>
+                </tr>
+                <tr>
+                  <td colSpan={3} className="text-center font-bold text-sm text-[#0F2744]">
+                    صافي الراتب: {formatMoney(line.netSalary, line.currency)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+            <div className="grid grid-cols-2 gap-6 pt-6 text-center">
+              <div className="border-t border-slate-400 pt-2">توقيع الموظف بالاستلام ({line.staffName})</div>
+              <div className="border-t border-slate-400 pt-2">اعتماد المحاسبة والإدارة</div>
             </div>
           </div>
         );
@@ -3319,6 +3647,121 @@ export const PrintModal: React.FC = () => {
           );
         }
 
+        if (category === 'bonuses_payroll') {
+          const bpRpt = buildBonusesPayrollReport({
+            bonuses,
+            payrolls,
+            startDate,
+            endDate,
+            branchScopeId,
+            currencyScope,
+          });
+          return (
+            <div className="space-y-4 text-xs">
+              {headerMeta}
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>العملة</th>
+                    <th>عدد المكافآت</th>
+                    <th>المكافآت المعتمدة/المصروفة</th>
+                    <th>إجمالي الرواتب الأساسية</th>
+                    <th>إضافي وبدلات</th>
+                    <th>الجزاءات والسلف (−)</th>
+                    <th>صافي المرتبات</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeCurs.map((cur) => {
+                    const t = bpRpt.currencyTotals[cur];
+                    return (
+                      <tr key={`bp-tot-${cur}`}>
+                        <td className="font-bold">{CURRENCY_LABELS[cur].name}</td>
+                        <td className="font-mono-num">{t.bonusesCount}</td>
+                        <td className="font-mono-num text-emerald-700 font-bold">{formatMoney(t.bonusesApprovedOrPaid, cur)}</td>
+                        <td className="font-mono-num">{formatMoney(t.payrollBaseSalaries, cur)}</td>
+                        <td className="font-mono-num">{formatMoney(t.payrollAllowances, cur)}</td>
+                        <td className="font-mono-num text-red-700">{formatMoney(t.payrollPenalties + t.payrollOtherDeductions, cur)}</td>
+                        <td className="font-mono-num font-bold text-[#0F2744]">{formatMoney(t.payrollNetTotal, cur)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+
+              <div className="font-display font-bold text-sm text-[#0F2744]">كشوف المرتبات الشهرية ({bpRpt.payrolls.length})</div>
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>رقم الكشف</th>
+                    <th>الشهر</th>
+                    <th>العنوان</th>
+                    <th>الموظفون</th>
+                    <th>الحالة</th>
+                    <th>صافي الكشف</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bpRpt.payrolls.length === 0 ? (
+                    <tr><td colSpan={6} className="text-center py-3 text-slate-500">لا توجد كشوف مرتبات في الفترة المحددة.</td></tr>
+                  ) : (
+                    bpRpt.payrolls.map((sheet) => (
+                      <tr key={sheet.id}>
+                        <td className="font-mono-num font-bold">{sheet.payrollNumber}</td>
+                        <td className="font-mono-num">{sheet.month}</td>
+                        <td>{sheet.title}</td>
+                        <td className="font-mono-num">{sheet.lines.length}</td>
+                        <td>{sheet.status}</td>
+                        <td className="font-mono-num font-bold">
+                          {activeCurs
+                            .map((cur) => {
+                              const sum = sheet.lines.filter((l) => l.currency === cur).reduce((s, l) => s + l.netSalary, 0);
+                              return sum > 0 ? formatMoney(sum, cur) : null;
+                            })
+                            .filter(Boolean)
+                            .join(' | ') || '0'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+
+              <div className="font-display font-bold text-sm text-[#0F2744]">سجل المكافآت والحوافز ({bpRpt.bonuses.length})</div>
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>رقم المكافأة</th>
+                    <th>التاريخ</th>
+                    <th>الموظف / السائق</th>
+                    <th>الفرع</th>
+                    <th>النوع والسبب</th>
+                    <th>المبلغ</th>
+                    <th>الحالة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bpRpt.bonuses.length === 0 ? (
+                    <tr><td colSpan={7} className="text-center py-3 text-slate-500">لا توجد مكافآت في الفترة المحددة.</td></tr>
+                  ) : (
+                    bpRpt.bonuses.map((b) => (
+                      <tr key={b.id}>
+                        <td className="font-mono-num font-bold">{b.bonusNumber}</td>
+                        <td className="font-mono-num">{b.date}</td>
+                        <td className="font-semibold">{b.staffName}</td>
+                        <td>{getBranchName(b.branchId)}</td>
+                        <td>{b.bonusType} — {b.reason}</td>
+                        <td className="font-mono-num font-bold text-emerald-700">{formatMoney(b.amount, b.currency)}</td>
+                        <td>{b.status}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+
         // Financial Accounting Sub-reports
         const accRpt = buildFinancialAccountingReports({
           bookings,
@@ -3853,10 +4296,194 @@ export const PrintModal: React.FC = () => {
           staff,
           contracts,
           violations,
+          bonuses,
+          payrolls,
         });
 
       case 'account_statement':
       default: {
+        const stmtStart = printRequest.startDate || '2020-01-01';
+        const stmtEnd = printRequest.endDate || new Date().toISOString().slice(0, 10);
+        const stmtBranch = printRequest.branchScopeId || 'ALL';
+        const stmtCur = printRequest.currencyScope || 'ALL';
+
+        if (printRequest.statementMode === 'customer' && (printRequest.customerKey || printRequest.selectedCustomerKey)) {
+          const cKey = printRequest.customerKey || printRequest.selectedCustomerKey || '';
+          const stmt = buildCustomerAccountStatement({
+            customerKey: cKey,
+            bookings,
+            parcels,
+            accounting,
+            branches,
+            startDate: stmtStart,
+            endDate: stmtEnd,
+            branchScopeId: stmtBranch,
+            currencyScope: stmtCur,
+          });
+          const curList = CURRENCIES.filter((cur) => {
+            const t = stmt.totalsByCurrency[cur];
+            return t.debit > 0 || t.credit > 0;
+          });
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="border-2 border-[#0F2744] bg-slate-50 p-3 rounded flex flex-wrap justify-between gap-2">
+                <div>
+                  <div className="font-display font-bold text-sm text-[#0F2744]">كشف حساب عميل — {stmt.customerName}</div>
+                  <div className="text-slate-600 font-mono-num">
+                    الهاتف: {stmt.phone || '—'} · الفترة: من {stmt.startDate} إلى {stmt.endDate}
+                  </div>
+                </div>
+                <div className="text-left font-mono-num text-[11px] text-slate-600">
+                  تاريخ الاستخراج: {formatDateTimeAr(new Date().toISOString())}
+                </div>
+              </div>
+
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>التاريخ</th>
+                    <th>المصدر</th>
+                    <th>المرجع / السند</th>
+                    <th>الفرع</th>
+                    <th>البيان</th>
+                    <th>عليه (مدين)</th>
+                    <th>له (سداد/خصم)</th>
+                    <th>الرصيد</th>
+                    <th>العملة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stmt.transactions.length === 0 ? (
+                    <tr><td colSpan={9} className="text-center py-4 text-slate-500">لا توجد حركات مسجلة لهذا العميل في الفترة المحددة.</td></tr>
+                  ) : (
+                    stmt.transactions.map((tx) => (
+                      <tr key={tx.id}>
+                        <td className="font-mono-num">{tx.date}</td>
+                        <td>{tx.source}</td>
+                        <td className="font-mono-num font-semibold">{tx.voucherNumber || tx.reference}</td>
+                        <td>{tx.branchName}</td>
+                        <td>{tx.description}</td>
+                        <td className="font-mono-num">{tx.debit > 0 ? formatNumber(tx.debit) : '—'}</td>
+                        <td className="font-mono-num text-emerald-700">{tx.credit > 0 ? formatNumber(tx.credit) : '—'}</td>
+                        <td className="font-mono-num font-bold">{formatNumber(tx.runningBalance)}</td>
+                        <td className="font-mono-num font-bold">{tx.currency}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {curList.length > 0 && (
+                  <tfoot>
+                    {curList.map((cur) => {
+                      const t = stmt.totalsByCurrency[cur];
+                      return (
+                        <tr key={`cs-${cur}`}>
+                          <td colSpan={5}>
+                            الإجمالي ({CURRENCY_LABELS[cur].name}) — خصومات: {formatMoney(t.discountsTotal, cur)}
+                          </td>
+                          <td className="font-mono-num">{formatMoney(t.debit, cur)}</td>
+                          <td className="font-mono-num text-emerald-700">{formatMoney(t.credit, cur)}</td>
+                          <td className="font-mono-num font-bold">{formatMoney(t.closingBalance, cur)}</td>
+                          <td className="font-mono-num">{cur}</td>
+                        </tr>
+                      );
+                    })}
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          );
+        }
+
+        if (printRequest.statementMode === 'staff' && printRequest.selectedStaffId) {
+          const stmt = buildEmployeeAccountStatement({
+            staffId: printRequest.selectedStaffId,
+            staff,
+            payrolls,
+            bonuses,
+            violations,
+            custodies,
+            accounting,
+            branches,
+            startDate: stmtStart,
+            endDate: stmtEnd,
+            currencyScope: stmtCur,
+          });
+          const curList = CURRENCIES.filter((cur) => {
+            const t = stmt.totalsByCurrency[cur];
+            return t.debit > 0 || t.credit > 0;
+          });
+          return (
+            <div className="space-y-4 text-xs">
+              <div className="border-2 border-[#0F2744] bg-slate-50 p-3 rounded flex flex-wrap justify-between gap-2">
+                <div>
+                  <div className="font-display font-bold text-sm text-[#0F2744]">
+                    كشف حساب موظف / سائق — {stmt.member?.fullName || 'غير محدد'}
+                  </div>
+                  <div className="text-slate-600 font-mono-num">
+                    الكود: {stmt.member?.employeeCode || '—'} · الفرع: {stmt.branchName} · الفترة: {stmt.startDate} إلى {stmt.endDate}
+                  </div>
+                </div>
+                <div className="text-left font-mono-num text-[11px] text-slate-600">
+                  تاريخ الاستخراج: {formatDateTimeAr(new Date().toISOString())}
+                </div>
+              </div>
+
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>التاريخ</th>
+                    <th>المصدر</th>
+                    <th>المرجع</th>
+                    <th>الفرع</th>
+                    <th>البيان</th>
+                    <th>عليه (عهد/صرف/جزاء)</th>
+                    <th>له (رواتب/مكافآت)</th>
+                    <th>الرصيد</th>
+                    <th>العملة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stmt.transactions.length === 0 ? (
+                    <tr><td colSpan={9} className="text-center py-4 text-slate-500">لا توجد حركات مالية مسجلة لهذا الموظف في الفترة المحددة.</td></tr>
+                  ) : (
+                    stmt.transactions.map((tx) => (
+                      <tr key={tx.id}>
+                        <td className="font-mono-num">{tx.date}</td>
+                        <td>{tx.source}</td>
+                        <td className="font-mono-num font-semibold">{tx.voucherNumber || tx.reference}</td>
+                        <td>{tx.branchName}</td>
+                        <td>{tx.description}</td>
+                        <td className="font-mono-num text-red-700">{tx.debit > 0 ? formatNumber(tx.debit) : '—'}</td>
+                        <td className="font-mono-num text-emerald-700">{tx.credit > 0 ? formatNumber(tx.credit) : '—'}</td>
+                        <td className="font-mono-num font-bold">{formatNumber(tx.runningBalance)}</td>
+                        <td className="font-mono-num font-bold">{tx.currency}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+                {curList.length > 0 && (
+                  <tfoot>
+                    {curList.map((cur) => {
+                      const t = stmt.totalsByCurrency[cur];
+                      return (
+                        <tr key={`es-${cur}`}>
+                          <td colSpan={5}>
+                            الإجمالي ({CURRENCY_LABELS[cur].name}) — {t.closingBalance >= 0 ? 'مستحق للموظف' : 'متبقي بذمة الموظف'}
+                          </td>
+                          <td className="font-mono-num text-red-700">{formatMoney(t.debit, cur)}</td>
+                          <td className="font-mono-num text-emerald-700">{formatMoney(t.credit, cur)}</td>
+                          <td className="font-mono-num font-bold">{formatMoney(Math.abs(t.closingBalance), cur)}</td>
+                          <td className="font-mono-num">{cur}</td>
+                        </tr>
+                      );
+                    })}
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          );
+        }
+
         const party = printRequest.partyName;
         const rows =
           party && party !== 'كافة الفروع ونقاط الاستلام'

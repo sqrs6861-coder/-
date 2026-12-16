@@ -25,7 +25,7 @@ import {
   type ExcelColumnDef,
 } from '../utils/excelImporter';
 import {exportTableToCsvRTL, exportTableToExcelRTL} from '../utils/exporters';
-import {formatDateTimeAr, generateId, todayISO} from '../utils/formatters';
+import {formatDateTimeAr, generateId, normalizeDigits, normalizePhoneForLogin, todayISO} from '../utils/formatters';
 import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
 import {ExcelImportModal} from './ExcelImportModal';
 import {StatusTag} from './StatusBadge';
@@ -108,7 +108,8 @@ export const UsersRolesView: React.FC = () => {
   });
 
   const filteredUsers = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const q = normalizeDigits(searchTerm.trim()).toLowerCase();
+    const qPhone = normalizePhoneForLogin(searchTerm);
     return users.filter((u) => {
       if (branchFilter !== 'ALL_FILTER' && u.assignedBranchId !== branchFilter) return false;
       if (!q) return true;
@@ -117,7 +118,8 @@ export const UsersRolesView: React.FC = () => {
         u.username.toLowerCase().includes(q) ||
         (u.employeeCode || '').toLowerCase().includes(q) ||
         (u.jobTitle || '').toLowerCase().includes(q) ||
-        ROLE_LABELS[u.role].toLowerCase().includes(q)
+        ROLE_LABELS[u.role].toLowerCase().includes(q) ||
+        (qPhone.length >= 3 && normalizePhoneForLogin(u.phone).includes(qPhone))
       );
     });
   }, [users, branchFilter, searchTerm]);
@@ -411,7 +413,7 @@ export const UsersRolesView: React.FC = () => {
           type="text"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="ابحث بالاسم، اسم الدخول، الرقم الوظيفي، أو المسمى..."
+          placeholder="ابحث بالاسم، الجوال، اسم الدخول، أو الرقم الوظيفي..."
           className="h-9 w-full sm:w-72 rounded border border-slate-300 px-3 text-xs"
         />
       </div>
@@ -452,6 +454,9 @@ export const UsersRolesView: React.FC = () => {
                       <td>
                         <div className="font-mono-num font-bold text-[#0F2744]">{u.employeeCode || '—'}</div>
                         <div className="font-mono-num text-[11px] text-[#1D4ED8] font-semibold">{u.username}</div>
+                        <div className="font-mono-num text-[10px] text-slate-600">
+                          {u.phone ? `جوال: ${u.phone}` : 'بدون رقم جوال'}
+                        </div>
                       </td>
                       <td className="max-w-xs">
                         <div className="font-bold text-slate-900">
@@ -619,11 +624,14 @@ export const UsersRolesView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">رقم الهاتف</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    رقم الجوال (للدخول المباشر بدون بريد)
+                  </label>
                   <input
                     type="text"
                     value={form.phone}
                     onChange={(e) => setForm({...form, phone: e.target.value})}
+                    placeholder="مثال: 777410001"
                     className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
                   />
                 </div>

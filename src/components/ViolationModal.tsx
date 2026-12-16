@@ -10,6 +10,7 @@ import type {
   ViolationStatus,
 } from '../types/erp';
 import {CURRENCY_LABELS, generateId, getExchangeRateToBaseYer, todayISO} from '../utils/formatters';
+import {NumericInput} from './NumericInput';
 import {StepHelpButton} from './StepHelp';
 
 const CATEGORIES: ViolationCategory[] = [
@@ -372,13 +373,12 @@ export const QuickViolationModal: React.FC = () => {
 
           <div>
             <label className="block font-semibold text-slate-700 mb-1">مبلغ الغرامة / الخصم المالي</label>
-            <input
-              type="number"
+            <NumericInput
               min={0}
               step="any"
               value={penaltyAmount}
-              onChange={(e) => setPenaltyAmount(Number(e.target.value))}
-              className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold text-red-700"
+              onValueChange={setPenaltyAmount}
+              className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold text-red-700 text-right"
             />
           </div>
 

@@ -2,10 +2,12 @@ import React, {useMemo, useState} from 'react';
 import {Building2, ChevronDown, ChevronUp, Eye, EyeOff, KeyRound, Lock, ShieldCheck, UserCheck} from 'lucide-react';
 import {useErp} from '../context/ErpContext';
 import {REGULATORY_CONTROLS, ROLE_LABELS} from '../db/seedData';
+import {normalizeDigits, normalizePhoneForLogin} from '../utils/formatters';
 import {SalimBrandEmblem} from './BrandEmblem';
+import {PWAInstallButton} from './PWAInstallControl';
 
 export const LoginScreen: React.FC = () => {
-  const {users, branches, settings, loginWithCredentials} = useErp();
+  const {users, staff, branches, settings, loginWithCredentials} = useErp();
 
   const [identifier, setIdentifier] = useState('salim');
   const [password, setPassword] = useState('');
@@ -14,13 +16,26 @@ export const LoginScreen: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [showDirectory, setShowDirectory] = useState(false);
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [dirSearch, setDirSearch] = useState('');
+
+  const resolveUserPhone = (u: (typeof users)[number]) =>
+    u.phone?.trim() || (u.staffId ? staff.find((s) => s.id === u.staffId)?.phone?.trim() : '') || '';
 
   const groupedUsers = useMemo(() => {
+    const q = normalizeDigits(dirSearch.trim()).toLowerCase();
+    const qPhone = normalizePhoneForLogin(dirSearch);
     return users.filter((u) => {
-      if (branchFilter === 'ALL') return true;
-      return u.assignedBranchId === branchFilter;
+      if (branchFilter !== 'ALL' && u.assignedBranchId !== branchFilter) return false;
+      if (!q) return true;
+      const uPhone = resolveUserPhone(u);
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.employeeCode || '').toLowerCase().includes(q) ||
+        (qPhone.length >= 3 && normalizePhoneForLogin(uPhone).includes(qPhone))
+      );
     });
-  }, [users, branchFilter]);
+  }, [users, staff, branchFilter, dirSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,7 +120,7 @@ export const LoginScreen: React.FC = () => {
               </div>
               <h2 className="font-display font-bold text-xl text-[#0F2744]">تسجيل الدخول إلى النظام</h2>
               <p className="text-xs text-slate-600 mt-1">
-                أدخل اسم المستخدم أو الرقم الوظيفي (أو الاسم) ثم كلمة المرور الخاصة بحسابك.
+                يمكن لأي موظف أو مستخدم الدخول برقم الجوال وكلمة المرور مباشرة (دون الحاجة لبريد إلكتروني) أو باسم المستخدم / الرقم الوظيفي.
               </p>
             </div>
 
@@ -118,7 +133,7 @@ export const LoginScreen: React.FC = () => {
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  اسم المستخدم / الرقم الوظيفي / الاسم
+                  رقم الجوال أو اسم المستخدم أو الرقم الوظيفي
                 </label>
                 <div className="relative">
                   <input
@@ -127,7 +142,7 @@ export const LoginScreen: React.FC = () => {
                     autoComplete="username"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="مثال: salim أو EMP-001 أو طلال"
+                    placeholder="مثال: 777410001 أو 0777410001 أو salim أو EMP-001"
                     className="w-full h-11 rounded-lg border border-slate-300 px-3.5 text-sm font-semibold text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
                   />
                 </div>
@@ -166,6 +181,8 @@ export const LoginScreen: React.FC = () => {
               </button>
             </form>
 
+            <PWAInstallButton variant="login" />
+
             {/* Expandable Employee Usernames Directory (without displaying passwords) */}
             <div className="border-t border-slate-200 pt-3">
               <button
@@ -192,21 +209,30 @@ export const LoginScreen: React.FC = () => {
                   دليل حسابات الموظفين والإدارة حسب الهيكل المعتمد
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  اضغط على «اختيار للحساب» لتعبئة اسم المستخدم تلقائياً ثم أدخل كلمة المرور الخاصة بالموظف.
+                  اضغط على «اختيار» لتعبئة رقم الجوال أو اسم المستخدم تلقائياً ثم أدخل كلمة المرور الخاصة بالموظف.
                 </p>
               </div>
-              <select
-                value={branchFilter}
-                onChange={(e) => setBranchFilter(e.target.value)}
-                className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800"
-              >
-                <option value="ALL">جميع الفروع والإدارات ({users.length})</option>
-                {branches.map((br) => (
-                  <option key={br.id} value={br.id}>
-                    {br.name}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={dirSearch}
+                  onChange={(e) => setDirSearch(e.target.value)}
+                  placeholder="بحث برقم الجوال أو الاسم..."
+                  className="h-8 w-44 rounded border border-slate-300 bg-white px-2.5 text-xs"
+                />
+                <select
+                  value={branchFilter}
+                  onChange={(e) => setBranchFilter(e.target.value)}
+                  className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800"
+                >
+                  <option value="ALL">جميع الفروع والإدارات ({users.length})</option>
+                  {branches.map((br) => (
+                    <option key={br.id} value={br.id}>
+                      {br.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="overflow-x-auto max-h-80 overflow-y-auto">
@@ -215,6 +241,7 @@ export const LoginScreen: React.FC = () => {
                   <tr>
                     <th>الرقم الوظيفي</th>
                     <th>الاسم</th>
+                    <th>رقم الجوال</th>
                     <th>اسم المستخدم</th>
                     <th>المسمى / الدور</th>
                     <th>الفرع</th>
@@ -223,10 +250,13 @@ export const LoginScreen: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {groupedUsers.map((u) => (
+                  {groupedUsers.map((u) => {
+                    const userPhone = resolveUserPhone(u);
+                    return (
                     <tr key={u.id}>
                       <td className="font-mono-num font-bold text-[#0F2744]">{u.employeeCode || '—'}</td>
                       <td className="font-bold text-slate-900">{u.fullName}</td>
+                      <td className="font-mono-num text-[#0F2744] font-semibold">{userPhone || '—'}</td>
                       <td className="font-mono-num text-[#1D4ED8] font-semibold">{u.username}</td>
                       <td className="text-xs">{u.jobTitle || ROLE_LABELS[u.role]}</td>
                       <td className="text-xs">{getBranchLabel(u.assignedBranchId)}</td>
@@ -244,7 +274,7 @@ export const LoginScreen: React.FC = () => {
                           type="button"
                           disabled={!u.isActive}
                           onClick={() => {
-                            setIdentifier(u.username);
+                            setIdentifier(userPhone || u.username);
                             setErrorMsg('');
                           }}
                           className="px-2.5 py-1 rounded bg-[#0F2744] hover:bg-[#16365D] text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-40"
@@ -254,7 +284,8 @@ export const LoginScreen: React.FC = () => {
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

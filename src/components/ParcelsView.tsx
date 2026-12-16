@@ -54,6 +54,7 @@ import {
 } from '../utils/formatters';
 import {convertToYer} from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
+import {NumericInput} from './NumericInput';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
 
@@ -144,12 +145,13 @@ export const ParcelsView: React.FC = () => {
   const handleConfirmParcelDiscount = async (e: React.FormEvent, printAfter = false) => {
     e.preventDefault();
     if (!discountTargetParcel) return;
-    const updated = await applyParcelDiscount(
+    const result = await applyParcelDiscount(
       discountTargetParcel.id,
       discountAmountInput,
       discountReasonInput
     );
-    if (!updated) return;
+    if (!result) return;
+    const updated = result.parcel;
     setDiscountModalParcelId(null);
     if (printAfter && canPrint) {
       setPrintRequest({
@@ -1437,15 +1439,14 @@ export const ParcelsView: React.FC = () => {
                   <label className="block font-semibold text-slate-700 mb-1">
                     مبلغ الخصم الجديد ({discountTargetParcel.currency})
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
                     max={origFee}
                     step="any"
                     required
                     value={discountAmountInput}
-                    onChange={(e) => setDiscountAmountInput(Number(e.target.value))}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={setDiscountAmountInput}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
 
@@ -1665,36 +1666,32 @@ export const ParcelsView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">العدد / القطع</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={1}
                       value={form.quantity}
-                      onChange={(e) => setForm({...form, quantity: Number(e.target.value)})}
-                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                      onValueChange={(val) => setForm({...form, quantity: val})}
+                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                     />
                   </div>
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">الوزن (كجم)</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0.1}
                       step="0.1"
                       value={form.weightKg}
-                      onChange={(e) => setForm({...form, weightKg: Number(e.target.value)})}
-                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                      onValueChange={(val) => setForm({...form, weightKg: val})}
+                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                     />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">أجرة النقل</label>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       step="any"
                       value={form.shippingFee}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
+                      onValueChange={(val) => {
                         setForm({
                           ...form,
                           shippingFee: val,
@@ -1702,7 +1699,7 @@ export const ParcelsView: React.FC = () => {
                             form.cashPaymentMode === 'نقدي بالكامل' ? val : form.paidAtSendAmount,
                         });
                       }}
-                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                      className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                     />
                   </div>
                   <div>
@@ -1789,13 +1786,13 @@ export const ParcelsView: React.FC = () => {
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">المدفوع الآن عند الإرسال</label>
-                            <input
-                              type="number"
+                            <NumericInput
                               min={0}
                               max={form.shippingFee}
+                              step="any"
                               value={form.paidAtSendAmount}
-                              onChange={(e) => setForm({...form, paidAtSendAmount: Number(e.target.value)})}
-                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num"
+                              onValueChange={(val) => setForm({...form, paidAtSendAmount: val})}
+                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num text-right"
                             />
                           </div>
                           <div>
@@ -1871,13 +1868,12 @@ export const ParcelsView: React.FC = () => {
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">مبلغ تحصيل قيمة البضاعة (COD)</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
                     step="any"
                     value={form.codAmount}
-                    onChange={(e) => setForm({...form, codAmount: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={(val) => setForm({...form, codAmount: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
                 <div className="flex items-center gap-2 pt-4">

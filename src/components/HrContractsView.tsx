@@ -59,6 +59,7 @@ import {
 import {INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
 import {convertToYer} from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
+import {NumericInput} from './NumericInput';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
 
@@ -1658,13 +1659,13 @@ export const HrContractsView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">الراتب الشهري</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
+                    step="any"
                     required
                     value={staffForm.monthlySalary}
-                    onChange={(e) => setStaffForm({...staffForm, monthlySalary: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold"
+                    onValueChange={(val) => setStaffForm({...staffForm, monthlySalary: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold text-right"
                   />
                 </div>
                 <div>
@@ -2403,13 +2404,13 @@ export const HrContractsView: React.FC = () => {
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">الراتب الشهري المتفق عليه</label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0}
+                    step="any"
                     required
                     value={contractForm.agreedSalary}
-                    onChange={(e) => setContractForm({...contractForm, agreedSalary: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold"
+                    onValueChange={(val) => setContractForm({...contractForm, agreedSalary: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num font-bold text-right"
                   />
                 </div>
                 <div>

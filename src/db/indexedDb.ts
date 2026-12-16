@@ -614,8 +614,69 @@ function writeLocalSyncMeta(key: string, value: string | null | undefined): void
   }
 }
 
-function getSyncBaseUrl(customSyncUrl?: string): string {
-  return customSyncUrl?.trim() ? customSyncUrl.trim().replace(/\/$/, '') : '';
+export function normalizeSyncBaseUrl(customSyncUrl?: string): string {
+  const raw = customSyncUrl?.trim();
+  if (!raw) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const parsed = new URL(withProto);
+    let pathname = parsed.pathname.replace(/\/+$/, '');
+    if (pathname.toLowerCase().endsWith('/index.html')) {
+      pathname = pathname.slice(0, -'/index.html'.length);
+    }
+    if (pathname.toLowerCase().endsWith('/api')) {
+      pathname = pathname.slice(0, -'/api'.length);
+    }
+    pathname = pathname.replace(/\/+$/, '');
+    return `${parsed.origin}${pathname}`;
+  } catch {
+    return raw
+      .split('#')[0]
+      .split('?')[0]
+      .replace(/\/index\.html$/i, '')
+      .replace(/\/api\/?$/i, '')
+      .replace(/\/+$/, '');
+  }
+}
+
+async function parseSyncJsonResponse<T>(response: Response): Promise<{
+  ok: boolean;
+  data?: T;
+  serverUnavailable?: boolean;
+  error?: string;
+}> {
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (response.status === 404) {
+    return {
+      ok: false,
+      serverUnavailable: true,
+      error: 'خادم المزامنة المحلي غير مفعّل على هذا الرابط — يُنصح بتفعيل المزامنة السحابية المجانية بحساب Google أو كود الدعوة',
+    };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      serverUnavailable: response.status >= 500,
+      error: `تعذرت المزامنة مع الخادم (رمز الحالة ${response.status})`,
+    };
+  }
+  if (!contentType.includes('application/json')) {
+    return {
+      ok: false,
+      serverUnavailable: true,
+      error: 'الرابط يستضيف واجهة ثابتة بدون خادم مزامنة محلي — استخدم المزامنة السحابية المجانية عبر Google أو كود الدعوة',
+    };
+  }
+  try {
+    const data = (await response.json()) as T;
+    return {ok: true, data};
+  } catch {
+    return {
+      ok: false,
+      serverUnavailable: true,
+      error: 'تعذر قراءة استجابة المزامنة من الخادم',
+    };
+  }
 }
 
 function parseTimestampMs(val: unknown): number {
@@ -679,27 +740,28 @@ export function snapshotToServerCollections(
 export async function pushFullSnapshotToServer(
   snapshot: FullAppSnapshot,
   customSyncUrl?: string
-): Promise<{ok: boolean; version?: number; lastSyncedAt?: string; error?: string}> {
+): Promise<{ok: boolean; version?: number; lastSyncedAt?: string; serverUnavailable?: boolean; error?: string}> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {ok: false, error: 'الجهاز غير متصل بالإنترنت'};
   }
-  const base = getSyncBaseUrl(customSyncUrl);
+  const base = normalizeSyncBaseUrl(customSyncUrl);
   try {
     const response = await fetch(`${base}/api/restore`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({collections: snapshotToServerCollections(snapshot)}),
     });
-    if (!response.ok) {
-      return {ok: false, error: `HTTP ${response.status}`};
-    }
-    const result = (await response.json()) as {
+    const parsed = await parseSyncJsonResponse<{
       ok: boolean;
       version?: number;
       resetEpoch?: string | null;
       lastSyncedAt?: string;
       error?: string;
-    };
+    }>(response);
+    if (!parsed.ok || !parsed.data) {
+      return {ok: false, serverUnavailable: parsed.serverUnavailable, error: parsed.error};
+    }
+    const result = parsed.data;
     if (!result.ok) {
       return {ok: false, error: result.error || 'تعذر تحديث الخادم المركزي'};
     }
@@ -711,19 +773,30 @@ export async function pushFullSnapshotToServer(
     }
     return {ok: true, version: result.version, lastSyncedAt: result.lastSyncedAt};
   } catch (err) {
-    return {ok: false, error: err instanceof Error ? err.message : 'تعذر الوصول للخادم'};
+    return {
+      ok: false,
+      serverUnavailable: true,
+      error: err instanceof Error ? err.message : 'تعذر الوصول للخادم',
+    };
   }
 }
 
 export async function syncPendingWithServer(
   syncQueue: SyncQueueItem[],
   settings: AppSettings
-): Promise<{ok: boolean; syncedCount: number; lastSyncedAt?: string; version?: number; error?: string}> {
+): Promise<{
+  ok: boolean;
+  syncedCount: number;
+  lastSyncedAt?: string;
+  version?: number;
+  serverUnavailable?: boolean;
+  error?: string;
+}> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {ok: false, syncedCount: 0, error: 'الجهاز غير متصل بالإنترنت حالياً'};
   }
 
-  const base = getSyncBaseUrl(settings.customSyncUrl);
+  const base = normalizeSyncBaseUrl(settings.customSyncUrl);
   const endpoint = `${base}/api/sync/push`;
 
   try {
@@ -743,16 +816,22 @@ export async function syncPendingWithServer(
       }),
     });
 
-    if (!response.ok) {
-      return {ok: false, syncedCount: 0, error: `HTTP ${response.status}`};
-    }
-
-    const result = (await response.json()) as {
+    const parsed = await parseSyncJsonResponse<{
       ok: boolean;
       version?: number;
       resetEpoch?: string | null;
       lastSyncedAt?: string;
-    };
+    }>(response);
+    if (!parsed.ok || !parsed.data) {
+      return {
+        ok: false,
+        syncedCount: 0,
+        serverUnavailable: parsed.serverUnavailable,
+        error: parsed.error,
+      };
+    }
+
+    const result = parsed.data;
     if (!result.ok) {
       return {ok: false, syncedCount: 0, error: 'رفض الخادم عملية المزامنة'};
     }
@@ -810,6 +889,242 @@ function cleanRemoteRecord<T extends {id: string}>(
   return copy as unknown as T;
 }
 
+export async function readCurrentSnapshotDB(): Promise<FullAppSnapshot> {
+  const db = await openDB();
+  try {
+    return await readSnapshotFromDB(db);
+  } finally {
+    db.close();
+  }
+}
+
+export async function markOutboxItemsSyncedDB(
+  syncedIdsList: string[],
+  lastSyncedAt?: string
+): Promise<{remainingQueue: SyncQueueItem[]; lastSyncedAt: string}> {
+  const finalSyncedAt = lastSyncedAt || new Date().toISOString();
+  const db = await openDB();
+  try {
+    const currentQueue = await getAllFromStore<SyncQueueItem>(db, 'syncQueue');
+    const pushedIds = new Set(syncedIdsList);
+    const remainingQueue = currentQueue.filter((q) => !pushedIds.has(q.id));
+    await clearAndSeedStore(db, 'syncQueue', remainingQueue);
+
+    const currentSettingsList = await getAllFromStore<AppSettings>(db, 'settings');
+    const currentSettings = currentSettingsList[0] || SEED_SETTINGS;
+    await putInStore(db, 'settings', {
+      ...currentSettings,
+      lastSyncedAt: finalSyncedAt,
+    });
+    return {remainingQueue, lastSyncedAt: finalSyncedAt};
+  } finally {
+    db.close();
+  }
+}
+
+export async function applyRemoteCollectionsToDB(
+  remoteCollections: Record<string, Array<{id: string; deleted?: boolean; updatedAt?: string; syncedAt?: string; [key: string]: unknown}>>,
+  options?: {
+    remoteLastSyncedAt?: string;
+    isResetEpochChanged?: boolean;
+  }
+): Promise<{
+  changed: boolean;
+  snapshot?: FullAppSnapshot;
+  lastSyncedAt: string;
+}> {
+  const db = await openDB();
+  try {
+    const localSnapshot = await readSnapshotFromDB(db);
+    const isResetEpochChanged = Boolean(options?.isResetEpochChanged);
+
+    const pendingByCollection = new Map<string, Set<string>>();
+    for (const q of localSnapshot.syncQueue) {
+      if (!pendingByCollection.has(q.collection)) {
+        pendingByCollection.set(q.collection, new Set());
+      }
+      pendingByCollection.get(q.collection)!.add(q.recordId);
+    }
+
+    let anyCollectionChanged = false;
+    const changedStores: SyncedEntityCollection[] = [];
+    const nextCollections: Partial<Record<SyncedEntityCollection, Array<{id: string}>>> = {};
+
+    for (const col of SYNCED_ENTITY_COLLECTIONS) {
+      const remoteList = Array.isArray(remoteCollections[col]) ? remoteCollections[col] : null;
+      if (!remoteList) continue;
+
+      const localList = localSnapshot[col] as Array<{id: string; updatedAt?: string}>;
+      const pendingIds = pendingByCollection.get(col) || new Set<string>();
+
+      if (isResetEpochChanged) {
+        const replacedMap = new Map<string, {id: string; updatedAt?: string}>();
+        for (const rec of remoteList) {
+          if (!rec?.id || rec.deleted) continue;
+          replacedMap.set(rec.id, cleanRemoteRecord(rec));
+        }
+        for (const localItem of localList) {
+          if (pendingIds.has(localItem.id)) {
+            replacedMap.set(localItem.id, localItem);
+          }
+        }
+        if (col === 'users' && replacedMap.size === 0) {
+          for (const u of SEED_USERS) replacedMap.set(u.id, u);
+        }
+        if (col === 'branches' && replacedMap.size === 0) {
+          for (const b of SEED_BRANCHES) replacedMap.set(b.id, b);
+        }
+        const nextArr = Array.from(replacedMap.values());
+        nextCollections[col] = nextArr;
+        changedStores.push(col);
+        anyCollectionChanged = true;
+        continue;
+      }
+
+      const mergedMap = new Map<string, {id: string; updatedAt?: string}>(
+        localList.map((item) => [item.id, item])
+      );
+      let colChanged = false;
+
+      for (const remoteRec of remoteList) {
+        if (!remoteRec || typeof remoteRec.id !== 'string') continue;
+        if (pendingIds.has(remoteRec.id)) continue;
+
+        const existingLocal = mergedMap.get(remoteRec.id);
+        const remoteTs = parseTimestampMs(remoteRec.updatedAt);
+        const localTs = parseTimestampMs(existingLocal?.updatedAt);
+
+        if (remoteRec.deleted) {
+          if (existingLocal && remoteTs >= localTs) {
+            mergedMap.delete(remoteRec.id);
+            colChanged = true;
+          }
+        } else {
+          if (!existingLocal) {
+            mergedMap.set(remoteRec.id, cleanRemoteRecord(remoteRec));
+            colChanged = true;
+          } else if (remoteTs > localTs) {
+            mergedMap.set(remoteRec.id, cleanRemoteRecord(remoteRec));
+            colChanged = true;
+          }
+        }
+      }
+
+      if (colChanged) {
+        nextCollections[col] = Array.from(mergedMap.values());
+        changedStores.push(col);
+        anyCollectionChanged = true;
+      }
+    }
+
+    for (const col of changedStores) {
+      const items = nextCollections[col];
+      if (items) {
+        await clearAndSeedStore(db, col, items);
+      }
+    }
+
+    const remoteRatesList = Array.isArray(remoteCollections.exchangeRates) ? remoteCollections.exchangeRates : [];
+    const remoteRatesRec = remoteRatesList.find((r) => r && r.id === 'rates' && !r.deleted);
+    if (remoteRatesRec && !(pendingByCollection.get('exchangeRates')?.has('rates'))) {
+      const remoteRatesTs = parseTimestampMs(remoteRatesRec.updatedAt);
+      const localRatesTs = parseTimestampMs(localSnapshot.exchangeRates.updatedAt);
+      if (isResetEpochChanged || remoteRatesTs > localRatesTs) {
+        const nextRates: ExchangeRates = normalizeExchangeRates({
+          USD:
+            typeof remoteRatesRec.USD === 'number' && remoteRatesRec.USD > 0
+              ? remoteRatesRec.USD
+              : localSnapshot.exchangeRates.USD,
+          SAR:
+            typeof remoteRatesRec.SAR === 'number' && remoteRatesRec.SAR > 0
+              ? remoteRatesRec.SAR
+              : localSnapshot.exchangeRates.SAR,
+          usdNew:
+            typeof remoteRatesRec.usdNew === 'number' && remoteRatesRec.usdNew > 0
+              ? remoteRatesRec.usdNew
+              : localSnapshot.exchangeRates.usdNew,
+          sarNew:
+            typeof remoteRatesRec.sarNew === 'number' && remoteRatesRec.sarNew > 0
+              ? remoteRatesRec.sarNew
+              : localSnapshot.exchangeRates.sarNew,
+          newPerOldRate:
+            typeof remoteRatesRec.newPerOldRate === 'number' && remoteRatesRec.newPerOldRate > 0
+              ? remoteRatesRec.newPerOldRate
+              : localSnapshot.exchangeRates.newPerOldRate,
+          updatedAt: remoteRatesRec.updatedAt || new Date().toISOString(),
+        });
+        await putInStore(db, 'exchangeRates', {key: 'rates', ...nextRates});
+        anyCollectionChanged = true;
+      }
+    }
+
+    const remoteSettingsList = Array.isArray(remoteCollections.settings) ? remoteCollections.settings : [];
+    const remoteSharedSettings = remoteSettingsList.find(
+      (s) => s && s.id === 'company_shared_settings' && !s.deleted
+    );
+    const finalLastSyncedAt = options?.remoteLastSyncedAt || new Date().toISOString();
+    let nextSettings: AppSettings = {
+      ...localSnapshot.settings,
+      lastSyncedAt: finalLastSyncedAt,
+    };
+    if (remoteSharedSettings && !(pendingByCollection.get('settings')?.has('company_shared_settings'))) {
+      const remoteEnabled = Array.isArray(remoteSharedSettings.enabledCurrencies)
+        ? (Array.from(
+            new Set(['YER_NEW', 'YER', ...(remoteSharedSettings.enabledCurrencies as AppSettings['enabledCurrencies'])])
+          ) as AppSettings['enabledCurrencies'])
+        : nextSettings.enabledCurrencies;
+      const remoteBanks = Array.isArray(remoteSharedSettings.approvedBanks)
+        ? (remoteSharedSettings.approvedBanks as string[])
+        : nextSettings.approvedBanks;
+      const remoteDefaultCur =
+        typeof remoteSharedSettings.defaultCurrency === 'string' &&
+        remoteEnabled.includes(remoteSharedSettings.defaultCurrency as AppSettings['defaultCurrency'])
+          ? (remoteSharedSettings.defaultCurrency as AppSettings['defaultCurrency'])
+          : nextSettings.defaultCurrency;
+
+      const sharedChanged =
+        (typeof remoteSharedSettings.companyName === 'string' && remoteSharedSettings.companyName !== nextSettings.companyName) ||
+        (typeof remoteSharedSettings.companySubtitle === 'string' && remoteSharedSettings.companySubtitle !== nextSettings.companySubtitle) ||
+        (typeof remoteSharedSettings.printFooterNote === 'string' && remoteSharedSettings.printFooterNote !== nextSettings.printFooterNote) ||
+        remoteDefaultCur !== nextSettings.defaultCurrency ||
+        JSON.stringify(remoteEnabled) !== JSON.stringify(nextSettings.enabledCurrencies) ||
+        JSON.stringify(remoteBanks) !== JSON.stringify(nextSettings.approvedBanks);
+
+      if (sharedChanged) {
+        nextSettings = {
+          ...nextSettings,
+          companyName:
+            typeof remoteSharedSettings.companyName === 'string'
+              ? remoteSharedSettings.companyName
+              : nextSettings.companyName,
+          companySubtitle:
+            typeof remoteSharedSettings.companySubtitle === 'string'
+              ? remoteSharedSettings.companySubtitle
+              : nextSettings.companySubtitle,
+          printFooterNote:
+            typeof remoteSharedSettings.printFooterNote === 'string'
+              ? remoteSharedSettings.printFooterNote
+              : nextSettings.printFooterNote,
+          enabledCurrencies: remoteEnabled,
+          defaultCurrency: remoteDefaultCur,
+          approvedBanks: remoteBanks,
+        };
+        anyCollectionChanged = true;
+      }
+    }
+
+    await putInStore(db, 'settings', nextSettings);
+    const updatedSnapshot = anyCollectionChanged ? await readSnapshotFromDB(db) : undefined;
+    return {
+      changed: anyCollectionChanged,
+      snapshot: updatedSnapshot,
+      lastSyncedAt: finalLastSyncedAt,
+    };
+  } finally {
+    db.close();
+  }
+}
+
 export async function pullAndMergeFromServer(
   customSyncUrl?: string,
   options?: {forceFull?: boolean}
@@ -819,13 +1134,14 @@ export async function pullAndMergeFromServer(
   snapshot?: FullAppSnapshot;
   version?: number;
   lastSyncedAt?: string;
+  serverUnavailable?: boolean;
   error?: string;
 }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return {ok: false, changed: false, error: 'الجهاز غير متصل بالإنترنت حالياً'};
   }
 
-  const base = getSyncBaseUrl(customSyncUrl);
+  const base = normalizeSyncBaseUrl(customSyncUrl);
   const lastKnownVersion = !options?.forceFull ? readLocalSyncMeta(SYNC_VERSION_KEY) : null;
   const query = lastKnownVersion ? `?sinceVersion=${encodeURIComponent(lastKnownVersion)}` : '';
 
@@ -834,10 +1150,16 @@ export async function pullAndMergeFromServer(
       method: 'GET',
       cache: 'no-store',
     });
-    if (!response.ok) {
-      return {ok: false, changed: false, error: `HTTP ${response.status}`};
+    const parsedPull = await parseSyncJsonResponse<ServerPullResponse>(response);
+    if (!parsedPull.ok || !parsedPull.data) {
+      return {
+        ok: false,
+        changed: false,
+        serverUnavailable: parsedPull.serverUnavailable,
+        error: parsedPull.error,
+      };
     }
-    const pullData = (await response.json()) as ServerPullResponse;
+    const pullData = parsedPull.data;
     if (!pullData.ok) {
       return {ok: false, changed: false, error: pullData.error || 'تعذر سحب التحديثات'};
     }
@@ -856,251 +1178,65 @@ export async function pullAndMergeFromServer(
     let remoteResetEpoch = pullData.resetEpoch || null;
     let remoteLastSyncedAt = pullData.lastSyncedAt;
 
-    const db = await openDB();
-    try {
-      const localSnapshot = await readSnapshotFromDB(db);
-
-      // If central store is completely empty, bootstrap it atomically from this device's snapshot
-      if (Object.keys(remoteCollections).length === 0) {
-        const bootRes = await fetch(`${base}/api/sync/bootstrap`, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({collections: snapshotToServerCollections(localSnapshot)}),
-        });
-        if (bootRes.ok) {
-          const bootJson = (await bootRes.json()) as ServerPullResponse;
-          if (bootJson.ok) {
-            remoteVersion = bootJson.version;
-            remoteResetEpoch = bootJson.resetEpoch || null;
-            remoteLastSyncedAt = bootJson.lastSyncedAt;
-            if (bootJson.seeded) {
-              if (typeof remoteVersion === 'number') {
-                writeLocalSyncMeta(SYNC_VERSION_KEY, String(remoteVersion));
-              }
-              if (remoteResetEpoch) {
-                writeLocalSyncMeta(SYNC_RESET_EPOCH_KEY, remoteResetEpoch);
-              }
-              const nextSettings: AppSettings = {
-                ...localSnapshot.settings,
-                lastSyncedAt: remoteLastSyncedAt || new Date().toISOString(),
-              };
-              await putInStore(db, 'settings', nextSettings);
-              return {
-                ok: true,
-                changed: false,
-                version: remoteVersion,
-                lastSyncedAt: remoteLastSyncedAt,
-              };
-            }
-            remoteCollections = bootJson.collections || {};
+    if (Object.keys(remoteCollections).length === 0) {
+      const localSnapshot = await readCurrentSnapshotDB();
+      const bootRes = await fetch(`${base}/api/sync/bootstrap`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({collections: snapshotToServerCollections(localSnapshot)}),
+      });
+      const parsedBoot = await parseSyncJsonResponse<ServerPullResponse>(bootRes);
+      if (parsedBoot.ok && parsedBoot.data?.ok) {
+        const bootJson = parsedBoot.data;
+        remoteVersion = bootJson.version;
+        remoteResetEpoch = bootJson.resetEpoch || null;
+        remoteLastSyncedAt = bootJson.lastSyncedAt;
+        if (bootJson.seeded) {
+          if (typeof remoteVersion === 'number') {
+            writeLocalSyncMeta(SYNC_VERSION_KEY, String(remoteVersion));
           }
-        }
-      }
-
-      const localResetEpoch = readLocalSyncMeta(SYNC_RESET_EPOCH_KEY);
-      const isResetEpochChanged = Boolean(remoteResetEpoch && remoteResetEpoch !== localResetEpoch);
-
-      const pendingByCollection = new Map<string, Set<string>>();
-      for (const q of localSnapshot.syncQueue) {
-        if (!pendingByCollection.has(q.collection)) {
-          pendingByCollection.set(q.collection, new Set());
-        }
-        pendingByCollection.get(q.collection)!.add(q.recordId);
-      }
-
-      let anyCollectionChanged = false;
-      const changedStores: SyncedEntityCollection[] = [];
-      const nextCollections: Partial<Record<SyncedEntityCollection, Array<{id: string}>>> = {};
-
-      for (const col of SYNCED_ENTITY_COLLECTIONS) {
-        const remoteList = Array.isArray(remoteCollections[col]) ? remoteCollections[col] : null;
-        if (!remoteList) continue;
-
-        const localList = localSnapshot[col] as Array<{id: string; updatedAt?: string}>;
-        const pendingIds = pendingByCollection.get(col) || new Set<string>();
-
-        if (isResetEpochChanged) {
-          const replacedMap = new Map<string, {id: string; updatedAt?: string}>();
-          for (const rec of remoteList) {
-            if (!rec?.id || rec.deleted) continue;
-            replacedMap.set(rec.id, cleanRemoteRecord(rec));
+          if (remoteResetEpoch) {
+            writeLocalSyncMeta(SYNC_RESET_EPOCH_KEY, remoteResetEpoch);
           }
-          // Preserve any strictly pending local outbox edits made right before reset notice
-          for (const localItem of localList) {
-            if (pendingIds.has(localItem.id)) {
-              replacedMap.set(localItem.id, localItem);
-            }
-          }
-          // Safety fallback: never leave core directory completely empty if server omitted users/branches
-          if (col === 'users' && replacedMap.size === 0) {
-            for (const u of SEED_USERS) replacedMap.set(u.id, u);
-          }
-          if (col === 'branches' && replacedMap.size === 0) {
-            for (const b of SEED_BRANCHES) replacedMap.set(b.id, b);
-          }
-          const nextArr = Array.from(replacedMap.values());
-          nextCollections[col] = nextArr;
-          changedStores.push(col);
-          anyCollectionChanged = true;
-          continue;
-        }
-
-        const mergedMap = new Map<string, {id: string; updatedAt?: string}>(
-          localList.map((item) => [item.id, item])
-        );
-        let colChanged = false;
-
-        for (const remoteRec of remoteList) {
-          if (!remoteRec || typeof remoteRec.id !== 'string') continue;
-          if (pendingIds.has(remoteRec.id)) continue;
-
-          const existingLocal = mergedMap.get(remoteRec.id);
-          const remoteTs = parseTimestampMs(remoteRec.updatedAt);
-          const localTs = parseTimestampMs(existingLocal?.updatedAt);
-
-          if (remoteRec.deleted) {
-            if (existingLocal && remoteTs >= localTs) {
-              mergedMap.delete(remoteRec.id);
-              colChanged = true;
-            }
-          } else {
-            if (!existingLocal) {
-              mergedMap.set(remoteRec.id, cleanRemoteRecord(remoteRec));
-              colChanged = true;
-            } else if (remoteTs > localTs) {
-              mergedMap.set(remoteRec.id, cleanRemoteRecord(remoteRec));
-              colChanged = true;
-            }
-          }
-        }
-
-        if (colChanged) {
-          nextCollections[col] = Array.from(mergedMap.values());
-          changedStores.push(col);
-          anyCollectionChanged = true;
-        }
-      }
-
-      // Persist changed entity stores in IndexedDB
-      for (const col of changedStores) {
-        const items = nextCollections[col];
-        if (items) {
-          await clearAndSeedStore(db, col, items);
-        }
-      }
-
-      // Merge Exchange Rates if newer on server
-      const remoteRatesList = Array.isArray(remoteCollections.exchangeRates) ? remoteCollections.exchangeRates : [];
-      const remoteRatesRec = remoteRatesList.find((r) => r && r.id === 'rates' && !r.deleted);
-      if (remoteRatesRec && !(pendingByCollection.get('exchangeRates')?.has('rates'))) {
-        const remoteRatesTs = parseTimestampMs(remoteRatesRec.updatedAt);
-        const localRatesTs = parseTimestampMs(localSnapshot.exchangeRates.updatedAt);
-        if (isResetEpochChanged || remoteRatesTs > localRatesTs) {
-          const nextRates: ExchangeRates = normalizeExchangeRates({
-            USD:
-              typeof remoteRatesRec.USD === 'number' && remoteRatesRec.USD > 0
-                ? remoteRatesRec.USD
-                : localSnapshot.exchangeRates.USD,
-            SAR:
-              typeof remoteRatesRec.SAR === 'number' && remoteRatesRec.SAR > 0
-                ? remoteRatesRec.SAR
-                : localSnapshot.exchangeRates.SAR,
-            usdNew:
-              typeof remoteRatesRec.usdNew === 'number' && remoteRatesRec.usdNew > 0
-                ? remoteRatesRec.usdNew
-                : localSnapshot.exchangeRates.usdNew,
-            sarNew:
-              typeof remoteRatesRec.sarNew === 'number' && remoteRatesRec.sarNew > 0
-                ? remoteRatesRec.sarNew
-                : localSnapshot.exchangeRates.sarNew,
-            newPerOldRate:
-              typeof remoteRatesRec.newPerOldRate === 'number' && remoteRatesRec.newPerOldRate > 0
-                ? remoteRatesRec.newPerOldRate
-                : localSnapshot.exchangeRates.newPerOldRate,
-            updatedAt: remoteRatesRec.updatedAt || new Date().toISOString(),
-          });
-          await putInStore(db, 'exchangeRates', {key: 'rates', ...nextRates});
-          anyCollectionChanged = true;
-        }
-      }
-
-      // Merge company-wide shared settings (preserving device-local activeUserId/branch/printer/deviceId)
-      const remoteSettingsList = Array.isArray(remoteCollections.settings) ? remoteCollections.settings : [];
-      const remoteSharedSettings = remoteSettingsList.find(
-        (s) => s && s.id === 'company_shared_settings' && !s.deleted
-      );
-      let nextSettings: AppSettings = {
-        ...localSnapshot.settings,
-        lastSyncedAt: remoteLastSyncedAt || new Date().toISOString(),
-      };
-      if (remoteSharedSettings && !(pendingByCollection.get('settings')?.has('company_shared_settings'))) {
-        const remoteEnabled = Array.isArray(remoteSharedSettings.enabledCurrencies)
-          ? (Array.from(new Set(['YER_NEW', 'YER', ...(remoteSharedSettings.enabledCurrencies as AppSettings['enabledCurrencies'])])) as AppSettings['enabledCurrencies'])
-          : nextSettings.enabledCurrencies;
-        const remoteBanks = Array.isArray(remoteSharedSettings.approvedBanks)
-          ? (remoteSharedSettings.approvedBanks as string[])
-          : nextSettings.approvedBanks;
-        const remoteDefaultCur =
-          typeof remoteSharedSettings.defaultCurrency === 'string' &&
-          remoteEnabled.includes(remoteSharedSettings.defaultCurrency as AppSettings['defaultCurrency'])
-            ? (remoteSharedSettings.defaultCurrency as AppSettings['defaultCurrency'])
-            : nextSettings.defaultCurrency;
-
-        const sharedChanged =
-          (typeof remoteSharedSettings.companyName === 'string' && remoteSharedSettings.companyName !== nextSettings.companyName) ||
-          (typeof remoteSharedSettings.companySubtitle === 'string' && remoteSharedSettings.companySubtitle !== nextSettings.companySubtitle) ||
-          (typeof remoteSharedSettings.printFooterNote === 'string' && remoteSharedSettings.printFooterNote !== nextSettings.printFooterNote) ||
-          remoteDefaultCur !== nextSettings.defaultCurrency ||
-          JSON.stringify(remoteEnabled) !== JSON.stringify(nextSettings.enabledCurrencies) ||
-          JSON.stringify(remoteBanks) !== JSON.stringify(nextSettings.approvedBanks);
-
-        if (sharedChanged) {
-          nextSettings = {
-            ...nextSettings,
-            companyName:
-              typeof remoteSharedSettings.companyName === 'string'
-                ? remoteSharedSettings.companyName
-                : nextSettings.companyName,
-            companySubtitle:
-              typeof remoteSharedSettings.companySubtitle === 'string'
-                ? remoteSharedSettings.companySubtitle
-                : nextSettings.companySubtitle,
-            printFooterNote:
-              typeof remoteSharedSettings.printFooterNote === 'string'
-                ? remoteSharedSettings.printFooterNote
-                : nextSettings.printFooterNote,
-            enabledCurrencies: remoteEnabled,
-            defaultCurrency: remoteDefaultCur,
-            approvedBanks: remoteBanks,
+          await markOutboxItemsSyncedDB([], remoteLastSyncedAt);
+          return {
+            ok: true,
+            changed: false,
+            version: remoteVersion,
+            lastSyncedAt: remoteLastSyncedAt,
           };
-          anyCollectionChanged = true;
         }
+        remoteCollections = bootJson.collections || {};
       }
-
-      await putInStore(db, 'settings', nextSettings);
-
-      if (typeof remoteVersion === 'number') {
-        writeLocalSyncMeta(SYNC_VERSION_KEY, String(remoteVersion));
-      }
-      if (remoteResetEpoch) {
-        writeLocalSyncMeta(SYNC_RESET_EPOCH_KEY, remoteResetEpoch);
-      }
-
-      const updatedSnapshot = anyCollectionChanged ? await readSnapshotFromDB(db) : undefined;
-      return {
-        ok: true,
-        changed: anyCollectionChanged,
-        snapshot: updatedSnapshot,
-        version: remoteVersion,
-        lastSyncedAt: nextSettings.lastSyncedAt,
-      };
-    } finally {
-      db.close();
     }
+
+    const localResetEpoch = readLocalSyncMeta(SYNC_RESET_EPOCH_KEY);
+    const isResetEpochChanged = Boolean(remoteResetEpoch && remoteResetEpoch !== localResetEpoch);
+
+    const mergeResult = await applyRemoteCollectionsToDB(remoteCollections, {
+      remoteLastSyncedAt,
+      isResetEpochChanged,
+    });
+
+    if (typeof remoteVersion === 'number') {
+      writeLocalSyncMeta(SYNC_VERSION_KEY, String(remoteVersion));
+    }
+    if (remoteResetEpoch) {
+      writeLocalSyncMeta(SYNC_RESET_EPOCH_KEY, remoteResetEpoch);
+    }
+
+    return {
+      ok: true,
+      changed: mergeResult.changed,
+      snapshot: mergeResult.snapshot,
+      version: remoteVersion,
+      lastSyncedAt: mergeResult.lastSyncedAt,
+    };
   } catch (err) {
     return {
       ok: false,
       changed: false,
+      serverUnavailable: true,
       error: err instanceof Error ? err.message : 'تعذر الوصول لخادم المزامنة',
     };
   }

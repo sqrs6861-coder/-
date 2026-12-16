@@ -15,6 +15,7 @@ import {exportReportToWordRTL, exportTableToExcelRTL} from '../utils/exporters';
 import {computeCustodySummary, CURRENCY_LABELS, formatDateAr, formatMoney, generateId, getExchangeRateToBaseYer, todayISO} from '../utils/formatters';
 import {convertToYer} from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
+import {NumericInput} from './NumericInput';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
 
@@ -861,13 +862,12 @@ export const CustodyView: React.FC = () => {
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">مبلغ العهدة الافتتاحي</label>
-                <input
-                  type="number"
+                <NumericInput
                   min={0}
                   step="any"
                   value={newForm.openingAdvance}
-                  onChange={(e) => setNewForm({...newForm, openingAdvance: Number(e.target.value)})}
-                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                  onValueChange={(val) => setNewForm({...newForm, openingAdvance: val})}
+                  className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                 />
               </div>
               <div>
@@ -1001,14 +1001,13 @@ export const CustodyView: React.FC = () => {
                   <label className="block font-semibold text-slate-700 mb-1">
                     المبلغ ({selectedCustody.currency})
                   </label>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={0.01}
                     step="any"
                     required
                     value={itemForm.amount}
-                    onChange={(e) => setItemForm({...itemForm, amount: Number(e.target.value)})}
-                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
+                    onValueChange={(val) => setItemForm({...itemForm, amount: val})}
+                    className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num text-right"
                   />
                 </div>
                 <div>

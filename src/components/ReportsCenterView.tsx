@@ -1,6 +1,7 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   AlertTriangle,
+  Award,
   Building2,
   Bus,
   Calculator,
@@ -12,6 +13,7 @@ import {
   MessageSquare,
   Package,
   Printer,
+  ReceiptText,
   UserCheck,
   Wallet,
 } from 'lucide-react';
@@ -34,9 +36,13 @@ import {
   todayISO,
 } from '../utils/formatters';
 import {
+  buildBonusesPayrollReport,
   buildBranchesPeriodReport,
   buildBusesPeriodReport,
   buildCustodyPeriodReport,
+  buildCustomerAccountStatement,
+  buildCustomerDirectory,
+  buildEmployeeAccountStatement,
   buildFinancialAccountingReports,
   buildHrContractsReport,
   buildParcelsPeriodReport,
@@ -62,6 +68,8 @@ const CATEGORY_TABS: Array<{
   {id: 'custody', label: 'العهد ومصاريف الطريق', icon: Wallet},
   {id: 'hr', label: 'الموظفون والعقود', icon: FileSignature},
   {id: 'staff_driver', label: 'تقرير موظف / سائق', icon: UserCheck},
+  {id: 'bonuses_payroll', label: 'المكافآت وكشوف المرتبات', icon: Award},
+  {id: 'account_statements', label: 'كشوفات الحساب — عملاء وموظفين', icon: ReceiptText},
   {id: 'violations', label: 'المخالفات والجزاءات', icon: AlertTriangle},
   {id: 'accounting', label: 'المحاسبة المالية', icon: Calculator},
 ];
@@ -82,7 +90,11 @@ const VOUCHER_TYPES: Array<VoucherType | 'ALL'> = [
   'قيد تسوية',
 ];
 
-export const ReportsCenterView: React.FC = () => {
+interface ReportsCenterViewProps {
+  initialCategory?: ReportCategoryKey;
+}
+
+export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({initialCategory}) => {
   const {
     branches,
     trips,
@@ -94,6 +106,8 @@ export const ReportsCenterView: React.FC = () => {
     staff,
     contracts,
     violations,
+    bonuses,
+    payrolls,
     exchangeRates,
     settings,
     enabledCurrencies,
@@ -107,7 +121,7 @@ export const ReportsCenterView: React.FC = () => {
   const currentMonth = today.slice(0, 7);
   const firstOfMonth = `${currentMonth}-01`;
 
-  const [category, setCategory] = useState<ReportCategoryKey>('trips');
+  const [category, setCategory] = useState<ReportCategoryKey>(initialCategory || 'trips');
   const [accountingSubReport, setAccountingSubReport] =
     useState<AccountingSubReportKey>('income_statement');
   const [periodMode, setPeriodMode] = useState<ReportPeriodMode>('daily');
@@ -123,7 +137,18 @@ export const ReportsCenterView: React.FC = () => {
   const [selectedTripId, setSelectedTripId] = useState<string>('ALL');
   const [selectedVehicleCode, setSelectedVehicleCode] = useState<string>('ALL');
   const [selectedStaffId, setSelectedStaffId] = useState<string>('ALL');
+  const [statementMode, setStatementMode] = useState<'customer' | 'staff'>('customer');
+  const [selectedCustomerKey, setSelectedCustomerKey] = useState<string>('');
   const [voucherTypeFilter, setVoucherTypeFilter] = useState<VoucherType | 'ALL'>('ALL');
+
+  useEffect(() => {
+    if (initialCategory) {
+      setCategory(initialCategory);
+      if (initialCategory === 'daily_report') {
+        setPeriodMode('daily');
+      }
+    }
+  }, [initialCategory]);
 
   const canExport = hasPermission('export_print');
 
@@ -364,6 +389,104 @@ export const ReportsCenterView: React.FC = () => {
         currencyScope: currencyFilter,
       }),
     [violations, period.startDate, period.endDate, effectiveBranchScope, currencyFilter]
+  );
+
+  const bonusesPayrollReport = useMemo(
+    () =>
+      buildBonusesPayrollReport({
+        bonuses,
+        payrolls,
+        startDate: period.startDate,
+        endDate: period.endDate,
+        branchScopeId: effectiveBranchScope,
+        currencyScope: currencyFilter,
+      }),
+    [bonuses, payrolls, period.startDate, period.endDate, effectiveBranchScope, currencyFilter]
+  );
+
+  const customerDirectory = useMemo(
+    () =>
+      buildCustomerDirectory({
+        bookings,
+        parcels,
+        accounting,
+        branchScopeId: effectiveBranchScope,
+      }),
+    [bookings, parcels, accounting, effectiveBranchScope]
+  );
+
+  const effectiveCustomerKey = useMemo(() => {
+    if (selectedCustomerKey && customerDirectory.some((c) => c.key === selectedCustomerKey)) {
+      return selectedCustomerKey;
+    }
+    return customerDirectory[0]?.key || '';
+  }, [selectedCustomerKey, customerDirectory]);
+
+  const customerStatement = useMemo(
+    () =>
+      effectiveCustomerKey
+        ? buildCustomerAccountStatement({
+            customerKey: effectiveCustomerKey,
+            bookings,
+            parcels,
+            accounting,
+            branches,
+            startDate: period.startDate,
+            endDate: period.endDate,
+            branchScopeId: effectiveBranchScope,
+            currencyScope: currencyFilter,
+          })
+        : null,
+    [
+      effectiveCustomerKey,
+      bookings,
+      parcels,
+      accounting,
+      branches,
+      period.startDate,
+      period.endDate,
+      effectiveBranchScope,
+      currencyFilter,
+    ]
+  );
+
+  const effectiveStatementStaffId = useMemo(() => {
+    if (selectedStaffId !== 'ALL' && staff.some((s) => s.id === selectedStaffId)) {
+      return selectedStaffId;
+    }
+    return staff[0]?.id || '';
+  }, [selectedStaffId, staff]);
+
+  const employeeStatement = useMemo(
+    () =>
+      effectiveStatementStaffId
+        ? buildEmployeeAccountStatement({
+            staffId: effectiveStatementStaffId,
+            staff,
+            payrolls,
+            bonuses,
+            violations,
+            custodies,
+            accounting,
+            branches,
+            startDate: period.startDate,
+            endDate: period.endDate,
+            currencyScope: currencyFilter,
+          })
+        : null,
+    [
+      effectiveStatementStaffId,
+      staff,
+      payrolls,
+      bonuses,
+      violations,
+      custodies,
+      accounting,
+      branches,
+      period.startDate,
+      period.endDate,
+      currencyFilter,
+    ]
   );
 
   // Quick Period Shortcuts
@@ -1113,6 +1236,192 @@ export const ReportsCenterView: React.FC = () => {
       };
     }
 
+    if (category === 'bonuses_payroll') {
+      const headers = ['النوع / الكشف', 'المرجع', 'التاريخ / الشهر', 'المستفيد / النطاق', 'الأساسي / الإجمالي', 'الخصومات', 'الصافي', 'العملة', 'الحالة'];
+      const bName = (id: string) => branches.find((b) => b.id === id)?.name || (id === 'ALL' ? 'كافة الفروع' : id);
+      const rows: Array<Array<string | number>> = [
+        ...bonusesPayrollReport.bonuses.map((b) => [
+          `مكافأة (${b.bonusType})`,
+          b.bonusNumber,
+          `${b.date} (${b.month})`,
+          `${b.staffName} — ${bName(b.branchId)}`,
+          b.amount,
+          0,
+          b.amount,
+          b.currency,
+          b.status,
+        ]),
+        ...bonusesPayrollReport.payrolls.flatMap((p) => {
+          const curs = Array.from(new Set(p.lines.map((l) => l.currency)));
+          return curs.map((cur) => {
+            const sub = p.lines.filter((l) => l.currency === cur);
+            const gross = sub.reduce((s, l) => s + l.baseSalary + l.approvedBonuses + l.overtimeOrAllowance, 0);
+            const ded = sub.reduce((s, l) => s + l.approvedPenalties + l.advancesOrOtherDeductions, 0);
+            const net = sub.reduce((s, l) => s + l.netSalary, 0);
+            return [
+              `كشف راتب (${sub.length} موظف)`,
+              p.payrollNumber,
+              `${p.date} (${p.month})`,
+              `${p.title} — ${bName(p.branchScopeId)}`,
+              gross,
+              ded,
+              net,
+              cur,
+              p.status,
+            ];
+          });
+        }),
+      ];
+      const totalRows: Array<Array<string | number>> = activeCurrencies
+        .filter((cur) => {
+          const t = bonusesPayrollReport.currencyTotals[cur];
+          return cur === 'YER_NEW' || t.bonusesApprovedOrPaid > 0 || t.payrollNetTotal > 0;
+        })
+        .map((cur) => {
+          const t = bonusesPayrollReport.currencyTotals[cur];
+          return [
+            `الإجمالي (${cur})`,
+            `${t.bonusesCount} مكافأة`,
+            '',
+            '',
+            t.payrollBaseSalaries + t.payrollBonuses + t.payrollAllowances + t.bonusesApprovedOrPaid,
+            t.payrollPenalties + t.payrollOtherDeductions,
+            t.payrollNetTotal + t.bonusesApprovedOrPaid,
+            cur,
+            '',
+          ];
+        });
+      return {
+        filename: `salim-bonuses-payrolls-${scopeSuffix}`,
+        title: `تقرير المكافآت والحوافز وكشوف المرتبات — ${period.labelAr}`,
+        headers,
+        rows,
+        summaryLines: [
+          `عدد المكافآت: ${bonusesPayrollReport.bonuses.length} | عدد كشوف المرتبات: ${bonusesPayrollReport.payrolls.length}`,
+          ...activeCurrencies.map((cur) => {
+            const t = bonusesPayrollReport.currencyTotals[cur];
+            return `${CURRENCY_LABELS[cur].name}: مكافآت معتمدة ${formatMoney(t.bonusesApprovedOrPaid, cur)} | صافي المرتبات ${formatMoney(t.payrollNetTotal, cur)}`;
+          }),
+        ],
+        totalRows,
+      };
+    }
+
+    if (category === 'account_statements') {
+      if (statementMode === 'staff' && employeeStatement?.member) {
+        const st = employeeStatement;
+        const member = employeeStatement.member;
+        const headers = ['التاريخ', 'المصدر', 'المرجع / السند', 'الفرع', 'البيان', 'عليه (مدين/مصروف)', 'له (استحقاق)', 'الرصيد التراكمي', 'العملة'];
+        const rows = st.transactions.map((t) => [
+          t.date,
+          t.source,
+          t.voucherNumber ? `${t.reference} (${t.voucherNumber})` : t.reference,
+          t.branchName,
+          t.description,
+          t.debit,
+          t.credit,
+          t.runningBalance,
+          t.currency,
+        ]);
+        const totalRows: Array<Array<string | number>> = activeCurrencies
+          .filter((cur) => {
+            const c = st.totalsByCurrency[cur];
+            return c.debit > 0 || c.credit > 0 || cur === member.currency;
+          })
+          .map((cur) => {
+            const c = st.totalsByCurrency[cur];
+            return [
+              `الإجمالي (${cur})`,
+              `${st.transactions.filter((x) => x.currency === cur).length} حركة`,
+              '',
+              '',
+              c.closingBalance >= 0 ? 'رصيد مستحق للموظف' : 'رصيد بذمة الموظف',
+              c.debit,
+              c.credit,
+              c.closingBalance,
+              cur,
+            ];
+          });
+        return {
+          filename: `salim-emp-statement-${member.employeeCode}-${scopeSuffix}`,
+          title: `كشف حساب موظف / سائق: ${member.fullName} — ${period.labelAr}`,
+          headers,
+          rows,
+          summaryLines: activeCurrencies
+            .filter((cur) => st.totalsByCurrency[cur].debit > 0 || st.totalsByCurrency[cur].credit > 0)
+            .map((cur) => {
+              const c = st.totalsByCurrency[cur];
+              return `${cur}: له ${formatMoney(c.credit, cur)} | عليه ${formatMoney(c.debit, cur)} | الصافي ${formatMoney(c.closingBalance, cur)}`;
+            }),
+          totalRows,
+        };
+      }
+
+      if (customerStatement) {
+        const cs = customerStatement;
+        const headers = ['التاريخ', 'المصدر', 'المرجع / السند', 'الفرع', 'البيان', 'عليه (مدين)', 'له (مدفوع/خصم)', 'الرصيد التراكمي', 'العملة'];
+        const rows = cs.transactions.map((t) => [
+          t.date,
+          t.source,
+          t.voucherNumber ? `${t.reference} (${t.voucherNumber})` : t.reference,
+          t.branchName,
+          t.description,
+          t.debit,
+          t.credit,
+          t.runningBalance,
+          t.currency,
+        ]);
+        const totalRows: Array<Array<string | number>> = activeCurrencies
+          .filter((cur) => {
+            const c = cs.totalsByCurrency[cur];
+            return c.debit > 0 || c.credit > 0 || c.discountsTotal > 0;
+          })
+          .map((cur) => {
+            const c = cs.totalsByCurrency[cur];
+            return [
+              `الإجمالي (${cur})`,
+              `خصومات: ${formatNumber(c.discountsTotal)}`,
+              '',
+              '',
+              c.closingBalance > 0 ? 'رصيد متبقي على العميل' : 'رصيد دائن / خالص',
+              c.debit,
+              c.credit,
+              c.closingBalance,
+              cur,
+            ];
+          });
+        return {
+          filename: `salim-customer-statement-${scopeSuffix}`,
+          title: `كشف حساب عميل: ${cs.customerName} (${cs.phone || 'بدون هاتف'}) — ${period.labelAr}`,
+          headers,
+          rows,
+          summaryLines: activeCurrencies
+            .filter((cur) => cs.totalsByCurrency[cur].debit > 0 || cs.totalsByCurrency[cur].credit > 0)
+            .map((cur) => {
+              const c = cs.totalsByCurrency[cur];
+              return `${cur}: مستحق ${formatMoney(c.debit, cur)} | مدفوع/خصم ${formatMoney(c.credit, cur)} | المتبقي ${formatMoney(c.closingBalance, cur)}`;
+            }),
+          totalRows,
+        };
+      }
+
+      return {
+        filename: `salim-account-statements-${scopeSuffix}`,
+        title: `كشوفات الحساب — ${period.labelAr}`,
+        headers: ['العميل', 'الهاتف', 'التذاكر', 'طرود مرسل', 'طرود مستلم', 'الخصومات'],
+        rows: customerDirectory.map((c) => [
+          c.displayName,
+          c.phone || '—',
+          c.ticketsCount,
+          c.parcelsAsSenderCount,
+          c.parcelsAsReceiverCount,
+          c.discountsCount,
+        ]),
+        summaryLines: [`عدد العملاء في الدليل: ${customerDirectory.length}`],
+        totalRows: [],
+      };
+    }
+
     if (category === 'violations') {
       const headers = ['رقم المخالفة', 'التاريخ', 'الاسم', 'الفرع', 'التصنيف', 'العنوان', 'الجزاء', 'الغرامة', 'العملة', 'الحالة'];
       const bName = (id: string) => branches.find((b) => b.id === id)?.name || id;
@@ -1603,6 +1912,37 @@ export const ReportsCenterView: React.FC = () => {
       return;
     }
 
+    if (category === 'account_statements') {
+      if (statementMode === 'staff' && employeeStatement?.member) {
+        setPrintRequest({
+          kind: 'account_statement',
+          title: `كشف حساب موظف / سائق — ${employeeStatement.member.fullName}`,
+          statementMode: 'staff',
+          selectedStaffId: employeeStatement.member.id,
+          startDate: period.startDate,
+          endDate: period.endDate,
+          branchScopeId: effectiveBranchScope,
+          currencyScope: currencyFilter,
+        });
+        return;
+      }
+      if (customerStatement) {
+        setPrintRequest({
+          kind: 'account_statement',
+          title: `كشف حساب عميل — ${customerStatement.customerName}`,
+          statementMode: 'customer',
+          customerKey: customerStatement.customerKey,
+          selectedCustomerKey: customerStatement.customerKey,
+          partyName: customerStatement.customerName,
+          startDate: period.startDate,
+          endDate: period.endDate,
+          branchScopeId: effectiveBranchScope,
+          currencyScope: currencyFilter,
+        });
+        return;
+      }
+    }
+
     const catTitle = CATEGORY_TABS.find((c) => c.id === category)?.label || 'تقرير';
     const subTitle =
       category === 'accounting'
@@ -1621,6 +1961,8 @@ export const ReportsCenterView: React.FC = () => {
       selectedTripId,
       selectedVehicleCode,
       selectedStaffId,
+      selectedCustomerKey: effectiveCustomerKey,
+      statementMode,
       voucherTypeFilter,
     });
   };
@@ -1686,6 +2028,8 @@ export const ReportsCenterView: React.FC = () => {
                     custody: {type: 'custody_sheet', title: 'نموذج عهدة سائق فارغ'},
                     hr: {type: 'employment_contract', title: 'نموذج عقد عمل فارغ'},
                     staff_driver: {type: 'settlement_report', title: 'نموذج تسوية / كشف أداء فارغ'},
+                    bonuses_payroll: {type: 'payroll_sheet', title: 'نموذج كشف مرتبات شهري فارغ'},
+                    account_statements: {type: 'account_statement', title: 'نموذج كشف حساب عميل / موظف فارغ'},
                     violations: {type: 'violation_notice', title: 'نموذج محضر مخالفة فارغ'},
                     accounting: {type: 'voucher', title: 'نموذج سند قبض / صرف فارغ'},
                   };
@@ -1904,6 +2248,56 @@ export const ReportsCenterView: React.FC = () => {
                 ))}
               </select>
             </div>
+          )}
+
+          {category === 'account_statements' && (
+            <>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">نوع كشف الحساب</label>
+                <select
+                  value={statementMode}
+                  onChange={(e) => setStatementMode(e.target.value as 'customer' | 'staff')}
+                  className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs bg-white font-semibold"
+                >
+                  <option value="customer">كشف حساب عميل (تذاكر / طرود / خصومات)</option>
+                  <option value="staff">كشف حساب موظف / سائق (مرتبات / مكافآت / عهد / خصومات)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  {statementMode === 'customer' ? 'اختيار العميل' : 'اختيار الموظف / السائق'}
+                </label>
+                {statementMode === 'customer' ? (
+                  <select
+                    value={effectiveCustomerKey}
+                    onChange={(e) => setSelectedCustomerKey(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs bg-white font-semibold"
+                  >
+                    {customerDirectory.length === 0 ? (
+                      <option value="">لا يوجد عملاء مسجلون بعد</option>
+                    ) : (
+                      customerDirectory.map((c) => (
+                        <option key={c.key} value={c.key}>
+                          {c.displayName} {c.phone ? `(${c.phone})` : ''} — {c.ticketsCount} تذكرة · {c.parcelsAsSenderCount + c.parcelsAsReceiverCount} طرد
+                        </option>
+                      ))
+                    )}
+                  </select>
+                ) : (
+                  <select
+                    value={effectiveStatementStaffId}
+                    onChange={(e) => setSelectedStaffId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 text-xs bg-white font-semibold"
+                  >
+                    {staff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.fullName} — {s.category} ({s.employeeCode})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </>
           )}
 
           {category === 'accounting' && accountingSubReport === 'general_ledger' && (
@@ -3716,6 +4110,442 @@ export const ReportsCenterView: React.FC = () => {
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* CATEGORY 5B-2: BONUSES & MONTHLY PAYROLLS REPORT                      */}
+      {/* ===================================================================== */}
+      {category === 'bonuses_payroll' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+              <div className="text-[11px] font-semibold text-slate-500">عدد المكافآت والحوافز بالفترة</div>
+              <div className="font-mono-num font-bold text-xl text-[#0F2744] mt-1">
+                {bonusesPayrollReport.bonuses.length}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+              <div className="text-[11px] font-semibold text-slate-500">كشوف المرتبات المعتمدة/المسجلة</div>
+              <div className="font-mono-num font-bold text-xl text-[#1D4ED8] mt-1">
+                {bonusesPayrollReport.payrolls.length}
+              </div>
+            </div>
+            {activeCurrencies.slice(0, 2).map((cur) => {
+              const t = bonusesPayrollReport.currencyTotals[cur];
+              return (
+                <div key={cur} className="bg-white border border-slate-200 rounded-lg p-3.5">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    صافي المرتبات والمكافآت ({CURRENCY_LABELS[cur].short})
+                  </div>
+                  <div className="font-mono-num font-bold text-lg text-[#0F2744] mt-1">
+                    {formatMoney(t.payrollNetTotal + t.bonusesApprovedOrPaid, cur)}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-mono-num">
+                    رواتب: {formatNumber(t.payrollNetTotal)} · مكافآت: {formatNumber(t.bonusesApprovedOrPaid)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Payroll Sheets Table */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="font-display font-bold text-sm text-[#0F2744]">
+                كشوفات المرتبات الشهرية ({bonusesPayrollReport.payrolls.length})
+              </h2>
+              {canExport && bonusesPayrollReport.payrolls.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrintRequest({
+                      kind: 'batch_print',
+                      batchPrintType: 'payrolls',
+                      title: `طباعة كافة كشوف المرتبات (${bonusesPayrollReport.payrolls.length})`,
+                      recordIds: bonusesPayrollReport.payrolls.map((p) => p.id),
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-blue-50 text-[11px] font-semibold text-[#0F2744] inline-flex items-center gap-1"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>طباعة كل الكشوف</span>
+                </button>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>رقم الكشف</th>
+                    <th>الشهر</th>
+                    <th>العنوان والفرع</th>
+                    <th>عدد الموظفين</th>
+                    <th>الإجمالي المستحق</th>
+                    <th>الخصومات</th>
+                    <th>الصافي</th>
+                    <th>الحالة</th>
+                    <th>طباعة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bonusesPayrollReport.payrolls.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="text-center py-5 text-slate-500">
+                        لا توجد كشوفات مرتبات مسجلة ضمن الفترة المحددة.
+                      </td>
+                    </tr>
+                  ) : (
+                    bonusesPayrollReport.payrolls.map((sheet) => {
+                      const curs = Array.from(new Set(sheet.lines.map((l) => l.currency)));
+                      const grossTxt = curs
+                        .map((c) =>
+                          formatMoney(
+                            sheet.lines
+                              .filter((l) => l.currency === c)
+                              .reduce((s, l) => s + l.baseSalary + l.approvedBonuses + l.overtimeOrAllowance, 0),
+                            c
+                          )
+                        )
+                        .join(' · ');
+                      const dedTxt = curs
+                        .map((c) =>
+                          formatMoney(
+                            sheet.lines
+                              .filter((l) => l.currency === c)
+                              .reduce((s, l) => s + l.approvedPenalties + l.advancesOrOtherDeductions, 0),
+                            c
+                          )
+                        )
+                        .join(' · ');
+                      const netTxt = curs
+                        .map((c) =>
+                          formatMoney(
+                            sheet.lines.filter((l) => l.currency === c).reduce((s, l) => s + l.netSalary, 0),
+                            c
+                          )
+                        )
+                        .join(' · ');
+                      return (
+                        <tr key={sheet.id}>
+                          <td className="font-mono-num font-bold text-[#0F2744]">{sheet.payrollNumber}</td>
+                          <td className="font-mono-num">{sheet.month}</td>
+                          <td>
+                            <div className="font-semibold">{sheet.title}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {sheet.branchScopeId === 'ALL' ? 'كافة الفروع' : branches.find((b) => b.id === sheet.branchScopeId)?.name || sheet.branchScopeId}
+                            </div>
+                          </td>
+                          <td className="font-mono-num">{sheet.lines.length}</td>
+                          <td className="font-mono-num">{grossTxt || '—'}</td>
+                          <td className="font-mono-num text-red-700">{dedTxt || '—'}</td>
+                          <td className="font-mono-num font-bold text-[#1D4ED8]">{netTxt || '—'}</td>
+                          <td className="text-xs font-semibold">{sheet.status}</td>
+                          <td>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPrintRequest({
+                                  kind: 'payroll_sheet',
+                                  title: `كشف مرتبات ${sheet.month} — ${sheet.payrollNumber}`,
+                                  recordId: sheet.id,
+                                })
+                              }
+                              className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold hover:bg-blue-50"
+                            >
+                              طباعة الكشف
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Bonuses Table */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h2 className="font-display font-bold text-sm text-[#0F2744]">
+                سجل المكافآت والحوافز ({bonusesPayrollReport.bonuses.length})
+              </h2>
+              {canExport && bonusesPayrollReport.bonuses.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrintRequest({
+                      kind: 'batch_print',
+                      batchPrintType: 'bonuses',
+                      title: `طباعة سندات المكافآت (${bonusesPayrollReport.bonuses.length})`,
+                      recordIds: bonusesPayrollReport.bonuses.map((b) => b.id),
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-blue-50 text-[11px] font-semibold text-[#0F2744] inline-flex items-center gap-1"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>طباعة كل السندات</span>
+                </button>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="erp-table">
+                <thead>
+                  <tr>
+                    <th>رقم المكافأة</th>
+                    <th>التاريخ / الشهر</th>
+                    <th>الموظف / السائق</th>
+                    <th>الفرع</th>
+                    <th>النوع والسبب</th>
+                    <th>المبلغ</th>
+                    <th>آلية الصرف</th>
+                    <th>الحالة</th>
+                    <th>طباعة</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bonusesPayrollReport.bonuses.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="text-center py-5 text-slate-500">
+                        لا توجد مكافآت مسجلة ضمن الفترة المحددة.
+                      </td>
+                    </tr>
+                  ) : (
+                    bonusesPayrollReport.bonuses.map((b) => (
+                      <tr key={b.id}>
+                        <td className="font-mono-num font-bold text-[#0F2744]">{b.bonusNumber}</td>
+                        <td className="font-mono-num text-xs">
+                          {b.date} · {b.month}
+                        </td>
+                        <td className="font-semibold">{b.staffName}</td>
+                        <td>{branches.find((br) => br.id === b.branchId)?.name || '—'}</td>
+                        <td>
+                          <div className="font-semibold">{b.bonusType}</div>
+                          <div className="text-[10px] text-slate-500">{b.reason}</div>
+                        </td>
+                        <td className="font-mono-num font-bold text-emerald-700">
+                          {formatMoney(b.amount, b.currency)}
+                        </td>
+                        <td className="text-xs">{b.disbursementMode}</td>
+                        <td className="text-xs font-semibold">{b.status}</td>
+                        <td>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPrintRequest({
+                                kind: 'bonus_voucher',
+                                title: `قرار وسند مكافأة رقم ${b.bonusNumber}`,
+                                recordId: b.id,
+                              })
+                            }
+                            className="px-2 py-1 rounded border border-slate-300 text-[11px] font-semibold hover:bg-blue-50"
+                          >
+                            سند
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* CATEGORY 5B-3: CUSTOMER & EMPLOYEE ACCOUNT STATEMENTS                 */}
+      {/* ===================================================================== */}
+      {category === 'account_statements' && (
+        <div className="space-y-4">
+          {statementMode === 'customer' ? (
+            customerStatement ? (
+              <>
+                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display font-bold text-sm text-[#0F2744]">
+                      كشف حساب العميل: {customerStatement.customerName}
+                    </h2>
+                    <p className="text-xs text-slate-600 font-mono-num mt-0.5">
+                      الهاتف: {customerStatement.phone || 'غير مسجل'} · الفترة: من {customerStatement.startDate} إلى{' '}
+                      {customerStatement.endDate} · الحركات: {customerStatement.transactions.length}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {activeCurrencies
+                      .filter(
+                        (cur) =>
+                          customerStatement.totalsByCurrency[cur].debit > 0 ||
+                          customerStatement.totalsByCurrency[cur].credit > 0
+                      )
+                      .map((cur) => {
+                        const t = customerStatement.totalsByCurrency[cur];
+                        return (
+                          <div key={cur} className="border border-slate-200 rounded px-3 py-1.5 bg-slate-50 text-xs">
+                            <span className="font-bold text-[#0F2744]">{cur}: </span>
+                            <span className="font-mono-num">
+                              عليه {formatNumber(t.debit)} | له {formatNumber(t.credit)} | المتبقي{' '}
+                              <strong className={t.closingBalance > 0 ? 'text-red-700' : 'text-emerald-700'}>
+                                {formatMoney(t.closingBalance, cur)}
+                              </strong>
+                            </span>
+                          </div>
+                        );
+                      })}
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="erp-table">
+                      <thead>
+                        <tr>
+                          <th>التاريخ</th>
+                          <th>المصدر</th>
+                          <th>المرجع / السند</th>
+                          <th>الفرع</th>
+                          <th>البيان</th>
+                          <th>عليه (مدين)</th>
+                          <th>له (مدفوع/خصم)</th>
+                          <th>الرصيد التراكمي</th>
+                          <th>العملة</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {customerStatement.transactions.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="text-center py-6 text-slate-500">
+                              لا توجد حركات مسجلة لهذا العميل خلال الفترة المحددة.
+                            </td>
+                          </tr>
+                        ) : (
+                          customerStatement.transactions.map((tr) => (
+                            <tr key={tr.id}>
+                              <td className="font-mono-num">{tr.date}</td>
+                              <td className="text-xs font-semibold">{tr.source}</td>
+                              <td className="font-mono-num text-xs">
+                                {tr.reference}
+                                {tr.voucherNumber ? ` (${tr.voucherNumber})` : ''}
+                              </td>
+                              <td className="text-xs">{tr.branchName}</td>
+                              <td className="text-xs">{tr.description}</td>
+                              <td className="font-mono-num text-red-700">
+                                {tr.debit > 0 ? formatNumber(tr.debit) : '—'}
+                              </td>
+                              <td className="font-mono-num text-emerald-700">
+                                {tr.credit > 0 ? formatNumber(tr.credit) : '—'}
+                              </td>
+                              <td className="font-mono-num font-bold text-[#0F2744]">
+                                {formatMoney(tr.runningBalance, tr.currency)}
+                              </td>
+                              <td className="font-mono-num font-bold">{tr.currency}</td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="bg-white border border-slate-200 rounded-lg p-6 text-center text-xs text-slate-500">
+                لا توجد حركات عملاء مسجلة بعد في النظام.
+              </div>
+            )
+          ) : employeeStatement?.member ? (
+            <>
+              <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display font-bold text-sm text-[#0F2744]">
+                    كشف حساب الموظف/السائق: {employeeStatement.member.fullName}
+                  </h2>
+                  <p className="text-xs text-slate-600 font-mono-num mt-0.5">
+                    الكود: {employeeStatement.member.employeeCode} · الصفة: {employeeStatement.member.category} · الفرع:{' '}
+                    {employeeStatement.branchName} · الحركات: {employeeStatement.transactions.length}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeCurrencies
+                    .filter(
+                      (cur) =>
+                        employeeStatement.totalsByCurrency[cur].debit > 0 ||
+                        employeeStatement.totalsByCurrency[cur].credit > 0
+                    )
+                    .map((cur) => {
+                      const t = employeeStatement.totalsByCurrency[cur];
+                      return (
+                        <div key={cur} className="border border-slate-200 rounded px-3 py-1.5 bg-slate-50 text-xs">
+                          <span className="font-bold text-[#0F2744]">{cur}: </span>
+                          <span className="font-mono-num">
+                            له {formatNumber(t.credit)} | عليه {formatNumber(t.debit)} | الصافي{' '}
+                            <strong className={t.closingBalance >= 0 ? 'text-emerald-700' : 'text-red-700'}>
+                              {formatMoney(t.closingBalance, cur)}
+                            </strong>
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="erp-table">
+                    <thead>
+                      <tr>
+                        <th>التاريخ</th>
+                        <th>المصدر</th>
+                        <th>المرجع / السند</th>
+                        <th>الفرع</th>
+                        <th>البيان</th>
+                        <th>عليه (عهدة/صرف/خصم)</th>
+                        <th>له (استحقاق)</th>
+                        <th>الرصيد التراكمي</th>
+                        <th>العملة</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employeeStatement.transactions.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="text-center py-6 text-slate-500">
+                            لا توجد حركات مالية مسجلة لهذا الموظف أو السائق في الفترة المحددة.
+                          </td>
+                        </tr>
+                      ) : (
+                        employeeStatement.transactions.map((tr) => (
+                          <tr key={tr.id}>
+                            <td className="font-mono-num">{tr.date}</td>
+                            <td className="text-xs font-semibold">{tr.source}</td>
+                            <td className="font-mono-num text-xs">
+                              {tr.reference}
+                              {tr.voucherNumber ? ` (${tr.voucherNumber})` : ''}
+                            </td>
+                            <td className="text-xs">{tr.branchName}</td>
+                            <td className="text-xs">{tr.description}</td>
+                            <td className="font-mono-num text-red-700">
+                              {tr.debit > 0 ? formatNumber(tr.debit) : '—'}
+                            </td>
+                            <td className="font-mono-num text-emerald-700">
+                              {tr.credit > 0 ? formatNumber(tr.credit) : '—'}
+                            </td>
+                            <td className="font-mono-num font-bold text-[#0F2744]">
+                              {formatMoney(tr.runningBalance, tr.currency)}
+                            </td>
+                            <td className="font-mono-num font-bold">{tr.currency}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-lg p-6 text-center text-xs text-slate-500">
+              يرجى إضافة موظف أو سائق لعرض كشف حسابه.
             </div>
           )}
         </div>

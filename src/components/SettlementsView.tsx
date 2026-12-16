@@ -16,6 +16,7 @@ import {CURRENCY_LABELS, formatMoney, generateId, todayISO} from '../utils/forma
 import {convertToYer} from '../utils/reportsCalculations';
 import {ExcelImportModal} from './ExcelImportModal';
 import {StatusTag} from './StatusBadge';
+import {NumericInput} from './NumericInput';
 import {StepHelpButton} from './StepHelp';
 
 export const SettlementsView: React.FC = () => {
@@ -994,50 +995,46 @@ export const SettlementsView: React.FC = () => {
                     <tr key={row.currency}>
                       <td className="font-bold">{row.currency}</td>
                       <td>
-                        <input
-                          type="number"
+                        <NumericInput
                           step="any"
                           value={row.ticketRevenue}
-                          onChange={(e) =>
-                            updateFormRow(row.currency, 'ticketRevenue', Number(e.target.value))
+                          onValueChange={(val) =>
+                            updateFormRow(row.currency, 'ticketRevenue', val)
                           }
-                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num"
+                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num text-right"
                         />
                       </td>
                       <td>
-                        <input
-                          type="number"
+                        <NumericInput
                           step="any"
                           value={row.parcelRevenue}
-                          onChange={(e) =>
-                            updateFormRow(row.currency, 'parcelRevenue', Number(e.target.value))
+                          onValueChange={(val) =>
+                            updateFormRow(row.currency, 'parcelRevenue', val)
                           }
-                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num"
+                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num text-right"
                         />
                       </td>
                       <td>
-                        <input
-                          type="number"
+                        <NumericInput
                           step="any"
                           value={row.branchExpenses}
-                          onChange={(e) =>
-                            updateFormRow(row.currency, 'branchExpenses', Number(e.target.value))
+                          onValueChange={(val) =>
+                            updateFormRow(row.currency, 'branchExpenses', val)
                           }
-                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num"
+                          className="w-24 h-8 rounded border border-slate-300 px-1.5 font-mono-num text-right"
                         />
                       </td>
                       <td className="font-mono-num font-bold">
                         {formatMoney(row.expectedNet, row.currency)}
                       </td>
                       <td>
-                        <input
-                          type="number"
+                        <NumericInput
                           step="any"
                           value={row.remittedAmount}
-                          onChange={(e) =>
-                            updateFormRow(row.currency, 'remittedAmount', Number(e.target.value))
+                          onValueChange={(val) =>
+                            updateFormRow(row.currency, 'remittedAmount', val)
                           }
-                          className="w-24 h-8 rounded border border-blue-400 bg-blue-50/40 px-1.5 font-mono-num font-bold"
+                          className="w-24 h-8 rounded border border-blue-400 bg-blue-50/40 px-1.5 font-mono-num font-bold text-right"
                         />
                       </td>
                       <td

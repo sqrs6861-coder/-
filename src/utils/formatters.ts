@@ -367,3 +367,25 @@ export function buildTripWhatsAppSummary(
     `• حالة الرحلة: ${trip.status}`,
   ].join('\n');
 }
+
+export function normalizeDigits(raw: string): string {
+  return raw
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+}
+
+export function normalizePhoneForLogin(phone?: string): string {
+  if (!phone) return '';
+  let digits = normalizeDigits(phone).replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00967') && digits.length > 9) {
+    digits = digits.slice(5);
+  } else if (digits.startsWith('967') && digits.length > 9) {
+    digits = digits.slice(3);
+  }
+  if (digits.startsWith('0') && digits.length >= 9) {
+    digits = digits.replace(/^0+/, '');
+  }
+  return digits;
+}
+
