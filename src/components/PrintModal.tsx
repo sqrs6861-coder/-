@@ -1655,10 +1655,40 @@ export const PrintModal: React.FC = () => {
         const entry = accounting.find((a) => a.id === printRequest.recordId);
         if (!entry) return <p>لم يتم العثور على السند.</p>;
         const amount = entry.debit > 0 ? entry.debit : entry.credit;
-        const voucherHeading =
-          entry.voucherType === 'قيد عهدة'
-            ? `سند صرف عهدة مالية (عهدة سائق) — رقم ${entry.voucherNumber}`
-            : `${entry.voucherType} — رقم ${entry.voucherNumber}`;
+        const stage =
+          entry.receiptStage ||
+          (entry.description.includes('عند النزول') || entry.description.includes('تحصيل المتبقي عند النزول')
+            ? 'alighting'
+            : entry.description.includes('عند التسليم') || entry.description.includes('عند الاستلام')
+            ? 'delivery'
+            : entry.description.includes('عند الركوب')
+            ? 'boarding'
+            : entry.description.includes('عند الإرسال')
+            ? 'send'
+            : undefined);
+        const stagePrefix =
+          stage === 'boarding'
+            ? 'سند قبض (عند الركوب)'
+            : stage === 'alighting'
+            ? 'سند قبض المتبقي (عند النزول)'
+            : stage === 'send'
+            ? 'سند قبض (عند الإرسال)'
+            : stage === 'delivery'
+            ? 'سند قبض المتبقي (عند الاستلام)'
+            : entry.voucherType === 'قيد عهدة'
+            ? 'سند صرف عهدة مالية (عهدة سائق)'
+            : entry.voucherType;
+        const amountFieldLabel =
+          stage === 'boarding'
+            ? 'المبلغ المقبوض عند الركوب فقط'
+            : stage === 'alighting'
+            ? 'المبلغ المقبوض عند النزول فقط'
+            : stage === 'send'
+            ? 'المبلغ المقبوض عند الإرسال فقط'
+            : stage === 'delivery'
+            ? 'المبلغ المقبوض عند الاستلام فقط'
+            : 'المبلغ';
+        const voucherHeading = `${stagePrefix} — رقم ${entry.voucherNumber}`;
         return (
           <div className="space-y-4 text-xs">
             <table className="erp-table">
@@ -1689,7 +1719,7 @@ export const PrintModal: React.FC = () => {
                   </tr>
                 )}
                 <tr>
-                  <td className="font-semibold bg-slate-50">المبلغ</td>
+                  <td className="font-semibold bg-slate-50">{amountFieldLabel}</td>
                   <td className="font-mono-num font-bold text-base text-[#0F2744]">
                     {formatMoney(amount, entry.currency)}
                   </td>
@@ -4672,16 +4702,7 @@ export const PrintModal: React.FC = () => {
           {/* Executive Institutional Masthead */}
           <div className="border-b-2 border-[#0F2744] pb-4 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <img
-                src="/assets/aistudio/WhatsApp_Image_2026-12-13_at_1.59.44_AM_1398433b.jpeg"
-                alt={settings.companyName}
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none';
-                }}
-                style={{height: paperMode === '80mm' ? '40px' : '56px', width: 'auto', objectFit: 'contain'}}
-                className="rounded border border-slate-200 bg-white shrink-0"
-              />
-              {paperMode === 'A4' && <SalimBrandEmblem size={42} />}
+              <SalimBrandEmblem size={paperMode === '80mm' ? 42 : 58} />
               <div>
                 <div className="font-display font-bold text-lg text-[#0F2744]">{settings.companyName}</div>
                 <div className="text-[11px] font-semibold text-slate-600 mt-0.5">{settings.companySubtitle}</div>

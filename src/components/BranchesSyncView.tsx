@@ -1,7 +1,9 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Building2,
+  CheckCircle2,
   Cloud,
   CloudOff,
   Copy,
@@ -9,19 +11,17 @@ import {
   Edit3,
   FileDown,
   FileSpreadsheet,
-  KeyRound,
-  Link2,
   Lock,
   LogIn,
   LogOut,
-  Mail,
+  Monitor,
   Plus,
   Printer,
   RefreshCw,
   RotateCcw,
   Share2,
   ShieldCheck,
-  Ticket,
+  Smartphone,
   Trash2,
   Unlock,
   Upload,
@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import {useErp} from '../context/ErpContext';
 import {normalizeSyncBaseUrl} from '../db/indexedDb';
+import {ROLE_LABELS} from '../db/seedData';
 import {usePWAInstall, usePWAUpdate} from '../hooks/usePWA';
 import type {Branch, BranchType, CurrencyCode} from '../types/erp';
 import {
@@ -41,6 +42,7 @@ import {
 import {downloadJsonFile, exportTableToExcelRTL} from '../utils/exporters';
 import {downloadPortableAppLauncher, resolvePublicShareUrl, shareAppViaSystem} from '../utils/appShare';
 import {CURRENCY_LABELS, DEFAULT_APPROVED_BANKS, formatDateTimeAr, generateId, normalizeExchangeRates, todayISO} from '../utils/formatters';
+import {downloadTrainingProjectHtml, exportTrainingProjectWordRTL} from '../utils/trainingGuide';
 import {ExcelImportModal} from './ExcelImportModal';
 import {NumericInput} from './NumericInput';
 import {PWAInstallButton} from './PWAInstallControl';
@@ -626,20 +628,10 @@ export const SyncBackupView: React.FC = () => {
     cloudWorkspace,
     cloudMember,
     cloudMembers,
-    cloudInvites,
-    cloudInviteCodes,
-    pendingInviteCode,
     cloudConnecting,
     cloudError,
     connectCloudGoogle,
     disconnectCloudGoogle,
-    joinCloudWorkspaceById,
-    joinCloudWithInviteCode,
-    createCloudInviteCode,
-    toggleCloudInviteCode,
-    deleteCloudInviteCode,
-    inviteCloudEmail,
-    revokeCloudInvite,
     removeCloudMember,
     pushFullLocalToCloud,
   } = useErp();
@@ -673,15 +665,6 @@ export const SyncBackupView: React.FC = () => {
   const [testingHealth, setTestingHealth] = useState(false);
   const [zeroConfirmOpen, setZeroConfirmOpen] = useState(false);
   const [resetCurrenciesOnZero, setResetCurrenciesOnZero] = useState(true);
-  const [inviteEmailInput, setInviteEmailInput] = useState('');
-  const [inviteRoleInput, setInviteRoleInput] = useState<'member' | 'admin'>('member');
-  const [inviteBranchInput, setInviteBranchInput] = useState('ALL');
-  const [joinWorkspaceInput, setJoinWorkspaceInput] = useState('');
-  const [inviteCodeJoinInput, setInviteCodeJoinInput] = useState(pendingInviteCode || '');
-  const [customInviteCodeInput, setCustomInviteCodeInput] = useState('');
-  const [codeRoleInput, setCodeRoleInput] = useState<'member' | 'admin'>('member');
-  const [codeBranchInput, setCodeBranchInput] = useState('ALL');
-  const [codeMaxUsesInput, setCodeMaxUsesInput] = useState(25);
   const {isInstalled} = usePWAInstall();
   const {
     appVersion,
@@ -829,9 +812,9 @@ export const SyncBackupView: React.FC = () => {
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.status === 404 || !contentType.includes('application/json')) {
         setServerHealthMsg(
-          'هذا الرابط لا يوفّر خادم مزامنة محلي (/api) — يُرجى استخدام المزامنة السحابية المجانية بحساب Google أو كود الدعوة'
+          'هذا الرابط لا يوفّر خادم مزامنة محلي (/api) — تعتمد المزامنة التلقائية الشاملة على السيرفر الرئيسي فور توفره'
         );
-        notify('هذا الاستضافة لا تتضمن خادم محلي — استخدم المزامنة السحابية المجانية بالأسفل', 'warning');
+        notify('هذا المسار يعمل دون خادم محلي — المزامنة المحلية والتلقائية نشطة', 'warning');
       } else if (!res.ok) {
         setServerHealthMsg(`تعذر الاتصال بالخادم (رمز الحالة ${res.status})`);
         notify('تعذر التحقق من خادم المزامنة', 'warning');
@@ -863,8 +846,8 @@ export const SyncBackupView: React.FC = () => {
     }
   };
 
-  const handleShareAcrossApps = async (inviteCode?: string) => {
-    const result = await shareAppViaSystem({inviteCode});
+  const handleShareAcrossApps = async () => {
+    const result = await shareAppViaSystem();
     if (result.method === 'native') {
       notify('تم فتح نافذة المشاركة لإرسال التطبيق عبر أي تطبيق تواصل على جهازك');
     } else if (result.method === 'clipboard') {
@@ -874,10 +857,9 @@ export const SyncBackupView: React.FC = () => {
     }
   };
 
-  const handleDownloadPortableCard = (inviteCode?: string) => {
+  const handleDownloadPortableCard = () => {
     downloadPortableAppLauncher({
       companyName: settings.companyName,
-      inviteCode,
     });
     notify('تم تنزيل بطاقة التشغيل المحمولة (.html) — يمكنك إرسالها كملف عبر أي تطبيق وفتحها وتثبيتها مباشرة');
   };
@@ -1046,57 +1028,102 @@ export const SyncBackupView: React.FC = () => {
         </div>
       </div>
 
-      {/* Multi-Device Free Cloud Sync (Invite Code, Unified Email & Independent Emails) */}
+      {/* Automatic Unified Multi-User & Multi-Device Sync (Zero Invite Codes/Links) */}
       <div className="bg-white border-2 border-[#0F2744] rounded-lg p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-slate-200 pb-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-[#1D4ED8]" />
               <h2 className="font-display font-bold text-base text-[#0F2744]">
-                المزامنة السحابية المجانية بين الأجهزة (بكود دعوة أو بريد موحّد / مستقل)
+                المزامنة التلقائية الشاملة لجميع المستخدمين والأجهزة
               </h2>
-              <StatusTag label="مجانية 100%" tone="navy" />
+              <StatusTag label="تلقائية بالكامل بدون أكواد أو روابط دعوة" tone="navy" />
               <StatusTag
-                label={cloudUser ? 'متصل بالسحابة الفورية' : cloudAuthReady ? 'جاهز للربط المجاني' : 'جاري التهيئة...'}
-                tone={cloudUser ? 'blue' : 'amber'}
+                label={isOnline ? 'مزامنة مباشرة مفعّلة' : 'وضع محلي مؤقت'}
+                tone={isOnline ? 'blue' : 'amber'}
               />
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              تعمل المزامنة السحابية مجاناً بالكامل دون اشتراكات: أنشئ <strong>كود دعوة</strong> قصيراً (مثل <span className="font-mono-num font-bold">SLM-4829</span>) من الجهاز الرئيسي، وأرسله لأي جهاز فرع أو جوال للانضمام فوراً بأي حساب Google مجاني — أو استخدم نفس البريد الموحّد على كل الأجهزة.
+              لا توجد أكواد أو روابط دعوة: أي موظف مسجل في قائمة المستخدمين يقوم بالدخول برقم جواله أو اسمه الأول وكلمة مروره تتم معالجة عملياته ومزامنة تعديلاته تلقائياً عند الدخول، وعند كل حفظ، وعند العودة للشاشة، وعند الخروج.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {!cloudUser ? (
-              <button
-                type="button"
-                disabled={cloudConnecting}
-                onClick={() => void connectCloudGoogle()}
-                className="px-4 py-2 rounded-md bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>{cloudConnecting ? 'جاري الربط...' : 'تفعيل المزامنة المجانية (Google)'}</span>
-              </button>
-            ) : (
-              <>
+            <button
+              type="button"
+              onClick={() => void syncNow()}
+              disabled={isSyncing}
+              className="px-4 py-2 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{isSyncing ? 'جاري المزامنة...' : 'مزامنة يدوية فورية'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="bg-blue-50/70 border border-blue-200 rounded-md p-3 space-y-1">
+            <div className="font-bold text-[#0F2744] flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-[#1D4ED8]" />
+              <span>ربط تلقائي بكل موظف معتمد</span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              كل مستخدم نشط ({users.filter((u) => u.isActive).length} مستخدماً) يتزامن تلقائياً مع الخادم المركزي ويُسجَّل نشاطه في سجل رقابة المالك بالاسم والوقت والفرع.
+            </p>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1">
+            <div className="font-bold text-[#0F2744] flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-[#1D4ED8]" />
+              <span>تحديث فوري لأرقام الجوال وكلمات المرور</span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              عند تعديل رقم جوال أي مستخدم أو كلمة مروره من شاشة المستخدمين، تتحدث بياناته تلقائياً في كافة الواجهات والفروع فوراً.
+            </p>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1.5">
+            <div className="font-bold text-[#0F2744] flex items-center gap-1.5">
+              <Cloud className="w-4 h-4 text-[#1D4ED8]" />
+              <span>النسخ السحابي الاختياري عبر Google</span>
+            </div>
+            <div className="text-[11px] text-slate-600">
+              {cloudUser ? (
+                <span>متصل: <strong className="font-mono-num">{cloudUser.email}</strong></span>
+              ) : (
+                <span>{cloudAuthReady ? 'متاح كنسخة احتياطية إضافية مجانية' : 'جاري التهيئة...'}</span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {!cloudUser ? (
                 <button
                   type="button"
-                  disabled={isSyncing}
-                  onClick={() => void pushFullLocalToCloud()}
-                  className="px-3.5 py-2 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  disabled={cloudConnecting}
+                  onClick={() => void connectCloudGoogle()}
+                  className="px-2.5 py-1 rounded bg-[#1D4ED8] hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
                 >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>رفع ومطابقة النسخة الكاملة للسحابة</span>
+                  <LogIn className="w-3 h-3" />
+                  <span>{cloudConnecting ? 'جاري الربط...' : 'ربط نسخة سحابية إضافية'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void disconnectCloudGoogle()}
-                  className="px-3 py-2 rounded-md border border-red-300 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-semibold inline-flex items-center gap-1"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>فصل الحساب</span>
-                </button>
-              </>
-            )}
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={isSyncing}
+                    onClick={() => void pushFullLocalToCloud()}
+                    className="px-2.5 py-1 rounded bg-[#0F2744] text-white text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+                  >
+                    <Upload className="w-3 h-3" />
+                    <span>رفع نسخة</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void disconnectCloudGoogle()}
+                    className="px-2.5 py-1 rounded border border-red-300 bg-red-50 text-red-800 text-[11px] font-semibold inline-flex items-center gap-1"
+                  >
+                    <LogOut className="w-3 h-3" />
+                    <span>فصل</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1107,475 +1134,201 @@ export const SyncBackupView: React.FC = () => {
           </div>
         )}
 
-        {!cloudUser && (
-          <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="font-display font-bold text-xs text-[#0F2744] flex items-center gap-1.5">
-                <Ticket className="w-4 h-4 text-[#1D4ED8]" />
-                <span>هل لديك كود دعوة من المركز الرئيسي؟ انضم فوراً مجاناً</span>
-              </div>
-              <p className="text-[11px] text-slate-600">
-                أدخل كود الدعوة المرسل لك (مثل <span className="font-mono-num font-bold">SLM-4829</span>) ثم اضغط انضمام ليتم ربط الجهاز ومزامنة كافة البيانات تلقائياً.
-              </p>
+        {/* Active Users Auto-Sync Roster */}
+        <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-display font-bold text-xs text-[#0F2744] flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-[#1D4ED8]" />
+              <span>المستخدمون المعتمدون للمزامنة التلقائية ({users.filter((u) => u.isActive).length})</span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <input
-                type="text"
-                value={inviteCodeJoinInput}
-                onChange={(e) => setInviteCodeJoinInput(e.target.value.toUpperCase())}
-                placeholder="مثال: SLM-4829"
-                dir="ltr"
-                className="h-9 w-44 rounded-md border border-slate-300 bg-white px-3 text-xs font-mono-num font-bold uppercase text-center"
-              />
-              <button
-                type="button"
-                disabled={cloudConnecting || inviteCodeJoinInput.trim().length < 4}
-                onClick={async () => {
-                  const ok = await joinCloudWithInviteCode(inviteCodeJoinInput);
-                  if (ok) setInviteCodeJoinInput('');
-                }}
-                className="h-9 px-4 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>انضمام بكود الدعوة</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {cloudUser && cloudWorkspace && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1">
-                <div className="text-slate-500">الحساب السحابي المتصل على هذا الجهاز</div>
-                <div className="font-bold text-[#0F2744] font-mono-num flex items-center gap-1.5">
-                  <Mail className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                  <span>{cloudUser.email}</span>
-                </div>
-                <div className="text-[11px] text-slate-600">
-                  الصلاحية السحابية:{' '}
-                  <strong>
-                    {cloudMember?.role === 'owner' ? 'مالك ومسؤول مركزي' : cloudMember?.role === 'admin' ? 'مشرف مزامنة' : 'جهاز فرع مصرح له'}
-                  </strong>
-                </div>
-              </div>
-
-              <div className="bg-blue-50/50 border border-blue-200 rounded-md p-3 space-y-1.5">
-                <div className="text-[#0F2744] font-semibold flex items-center gap-1">
-                  <Ticket className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                  <span>الربط والانضمام بكود دعوة مجاني</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={inviteCodeJoinInput}
-                    onChange={(e) => setInviteCodeJoinInput(e.target.value.toUpperCase())}
-                    placeholder="أدخل كود الدعوة (SLM-XXXX)..."
-                    dir="ltr"
-                    className="h-8 flex-1 rounded border border-slate-300 bg-white px-2 text-xs font-mono-num font-bold uppercase"
-                  />
-                  <button
-                    type="button"
-                    disabled={cloudConnecting || inviteCodeJoinInput.trim().length < 4}
-                    onClick={async () => {
-                      const ok = await joinCloudWithInviteCode(inviteCodeJoinInput);
-                      if (ok) setInviteCodeJoinInput('');
-                    }}
-                    className="h-8 px-3 rounded bg-[#1D4ED8] hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    انضمام
-                  </button>
-                </div>
-                <div className="text-[11px] text-slate-600">
-                  أو عبر Workspace ID:{' '}
-                  <span className="font-mono-num font-semibold">{cloudWorkspace.workspaceId}</span>
-                </div>
-              </div>
-
-              <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1.5">
-                <div className="text-slate-500 font-semibold flex items-center gap-1">
-                  <KeyRound className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                  <span>الانضمام بمعرّف المساحة (اختياري)</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={joinWorkspaceInput}
-                    onChange={(e) => setJoinWorkspaceInput(e.target.value)}
-                    placeholder="أدخل Workspace ID..."
-                    className="h-8 flex-1 rounded border border-slate-300 bg-white px-2 text-xs font-mono-num"
-                  />
-                  <button
-                    type="button"
-                    disabled={cloudConnecting || !joinWorkspaceInput.trim()}
-                    onClick={async () => {
-                      const ok = await joinCloudWorkspaceById(joinWorkspaceInput);
-                      if (ok) setJoinWorkspaceInput('');
-                    }}
-                    className="h-8 px-3 rounded bg-[#0F2744] text-white text-xs font-semibold disabled:opacity-50"
-                  >
-                    ربط
-                  </button>
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-slate-600">
-                  <span className="truncate">المالك: <span className="font-mono-num">{cloudWorkspace.ownerEmail}</span></span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(cloudWorkspace.workspaceId);
-                        notify('تم نسخ معرّف مساحة العمل السحابية');
-                      } catch {
-                        notify(cloudWorkspace.workspaceId);
-                      }
-                    }}
-                    className="text-[#1D4ED8] hover:underline font-semibold shrink-0 mr-2"
-                  >
-                    نسخ ID
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {(cloudMember?.role === 'owner' || cloudMember?.role === 'admin') && (
-              <div className="space-y-4">
-                {/* Free Shareable Invite Codes Generator & Manager */}
-                <div className="border-2 border-blue-200 rounded-lg p-4 space-y-3 bg-blue-50/40">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-display font-bold text-xs text-[#0F2744] flex items-center gap-1.5">
-                      <Ticket className="w-4 h-4 text-[#1D4ED8]" />
-                      <span>أكواد الدعوة المجانية لمشاركة المزامنة مع أي جهاز ({cloudInviteCodes.length})</span>
-                    </div>
-                    <span className="text-[11px] text-slate-600">
-                      أنشئ كوداً قصيراً وشاركه مع الفروع أو الموظفين دون الحاجة لإدخال إيميلاتهم مسبقاً
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
-                    <input
-                      type="text"
-                      value={customInviteCodeInput}
-                      onChange={(e) => setCustomInviteCodeInput(e.target.value.toUpperCase())}
-                      placeholder="كود مخصص اختياري (مثل MARIB-26) أو تلقائي"
-                      dir="ltr"
-                      className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono-num sm:col-span-2"
-                    />
-                    <select
-                      value={codeRoleInput}
-                      onChange={(e) => setCodeRoleInput(e.target.value as 'member' | 'admin')}
-                      className="h-8 rounded border border-slate-300 bg-white px-2"
-                    >
-                      <option value="member">صلاحية جهاز فرع</option>
-                      <option value="admin">صلاحية مشرف مزامنة</option>
-                    </select>
-                    <select
-                      value={codeBranchInput}
-                      onChange={(e) => setCodeBranchInput(e.target.value)}
-                      className="h-8 rounded border border-slate-300 bg-white px-2"
-                    >
-                      <option value="ALL">كافة الفروع ونقاط الاستلام</option>
-                      {branches.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                    <div className="flex items-center gap-1.5">
-                      <NumericInput
-                        min={1}
-                        max={500}
-                        value={codeMaxUsesInput}
-                        onValueChange={(val) => setCodeMaxUsesInput(Math.max(1, Math.min(500, val || 1)))}
-                        title="الحد الأقصى لعدد الأجهزة"
-                        className="h-8 w-16 rounded border border-slate-300 bg-white px-2 text-center font-mono-num"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const created = await createCloudInviteCode({
-                            customCode: customInviteCodeInput,
-                            role: codeRoleInput,
-                            branchScopeId: codeBranchInput,
-                            maxUses: codeMaxUsesInput,
-                          });
-                          if (created) setCustomInviteCodeInput('');
-                        }}
-                        className="h-8 flex-1 px-3 rounded bg-[#1D4ED8] hover:bg-blue-700 text-white font-bold inline-flex items-center justify-center gap-1"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>إنشاء كود</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {cloudInviteCodes.length > 0 && (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                      {cloudInviteCodes.map((c) => {
-                        const inviteLink = resolvePublicShareUrl(c.code);
-                        return (
-                          <div
-                            key={c.codeKey}
-                            className="bg-white border border-slate-200 rounded-md p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]"
-                          >
-                            <div className="space-y-0.5">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono-num font-bold text-sm text-[#0F2744] tracking-wider">
-                                  {c.code}
-                                </span>
-                                <StatusTag label={c.active ? 'نشط' : 'موقوف'} tone={c.active ? 'blue' : 'crimson'} />
-                                <span className="font-mono-num text-slate-600">
-                                  ({c.usedCount}/{c.maxUses} جهاز)
-                                </span>
-                              </div>
-                              <div className="text-slate-500">
-                                {c.role === 'admin' ? 'مشرف مزامنة' : 'جهاز فرع'} ·{' '}
-                                {c.branchScopeId === 'ALL' ? 'كافة الفروع' : branches.find((b) => b.id === c.branchScopeId)?.name || c.branchScopeId}
-                              </div>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(c.code);
-                                    notify(`تم نسخ كود الدعوة (${c.code})`);
-                                  } catch {
-                                    notify(c.code);
-                                  }
-                                }}
-                                className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold inline-flex items-center gap-1"
-                              >
-                                <Copy className="w-3 h-3" />
-                                <span>نسخ الكود</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(inviteLink);
-                                    notify(`تم نسخ رابط الدعوة المباشر للكود (${c.code})`);
-                                  } catch {
-                                    notify(inviteLink);
-                                  }
-                                }}
-                                className="px-2 py-1 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#0F2744] font-semibold inline-flex items-center gap-1"
-                              >
-                                <Link2 className="w-3 h-3 text-[#1D4ED8]" />
-                                <span>رابط مباشر</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handleShareAcrossApps(c.code)}
-                                className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center gap-1"
-                              >
-                                <Share2 className="w-3 h-3 text-emerald-700" />
-                                <span>مشاركة</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadPortableCard(c.code)}
-                                className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[#0F2744] font-semibold inline-flex items-center gap-1"
-                              >
-                                <FileDown className="w-3 h-3" />
-                                <span>حزمة</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void toggleCloudInviteCode(c.codeKey, !c.active)}
-                                className="px-2 py-1 rounded border border-slate-300 hover:bg-slate-50 font-semibold"
-                              >
-                                {c.active ? 'إيقاف' : 'تفعيل'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void deleteCloudInviteCode(c.codeKey)}
-                                className="px-2 py-1 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 font-semibold"
-                              >
-                                حذف
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
-                  {/* Authorize Independent Google Emails */}
-                  <div className="border border-slate-200 rounded-lg p-3.5 space-y-3 bg-slate-50/70">
-                    <div className="font-display font-bold text-xs text-[#0F2744] flex items-center gap-1.5">
-                      <Mail className="w-4 h-4 text-[#1D4ED8]" />
-                      <span>أو تصريح إيميلات Google محددة ({cloudInvites.length})</span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-                      <input
-                        type="email"
-                        value={inviteEmailInput}
-                        onChange={(e) => setInviteEmailInput(e.target.value)}
-                        placeholder="branch@gmail.com"
-                        className="h-8 rounded border border-slate-300 bg-white px-2.5 font-mono-num sm:col-span-2"
-                      />
-                      <select
-                        value={inviteRoleInput}
-                        onChange={(e) => setInviteRoleInput(e.target.value as 'member' | 'admin')}
-                        className="h-8 rounded border border-slate-300 bg-white px-2"
-                      >
-                        <option value="member">جهاز فرع (عضو)</option>
-                        <option value="admin">مشرف مزامنة</option>
-                      </select>
-                      <select
-                        value={inviteBranchInput}
-                        onChange={(e) => setInviteBranchInput(e.target.value)}
-                        className="h-8 rounded border border-slate-300 bg-white px-2 sm:col-span-2"
-                      >
-                        <option value="ALL">كافة الفروع ونقاط الاستلام</option>
-                        {branches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        disabled={!inviteEmailInput.trim()}
-                        onClick={async () => {
-                          const ok = await inviteCloudEmail(inviteEmailInput, inviteRoleInput, inviteBranchInput);
-                          if (ok) setInviteEmailInput('');
-                        }}
-                        className="h-8 px-3 rounded bg-[#0F2744] hover:bg-[#16365D] text-white font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-50"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>تصريح بالبريد</span>
-                      </button>
-                    </div>
-
-                    {cloudInvites.length > 0 && (
-                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                        {cloudInvites.map((inv) => (
-                          <div
-                            key={inv.emailKey}
-                            className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5 text-[11px]"
-                          >
-                            <div>
-                              <span className="font-mono-num font-bold text-[#0F2744]">{inv.email}</span>
-                              <span className="text-slate-500 mr-2">
-                                ({inv.role === 'admin' ? 'مشرف' : 'فرع'} ·{' '}
-                                {inv.branchScopeId === 'ALL' ? 'الكل' : branches.find((b) => b.id === inv.branchScopeId)?.name || inv.branchScopeId})
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void revokeCloudInvite(inv.emailKey)}
-                              className="text-red-700 hover:underline font-semibold"
-                            >
-                              إلغاء
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Connected Cloud Devices / Accounts */}
-                  <div className="border border-slate-200 rounded-lg p-3.5 space-y-2.5 bg-slate-50">
-                    <div className="font-display font-bold text-xs text-[#0F2744] flex items-center gap-1.5">
-                      <Users className="w-4 h-4 text-[#1D4ED8]" />
-                      <span>الأجهزة والحسابات النشطة ضمن هذه المساحة ({cloudMembers.length})</span>
-                    </div>
-                    <div className="space-y-1.5 max-h-52 overflow-y-auto text-[11px]">
-                      {cloudMembers.map((m) => (
-                        <div
-                          key={m.uid}
-                          className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded px-2.5 py-1.5"
-                        >
-                          <div>
-                            <div className="font-bold text-[#0F2744]">
-                              {m.displayName} <span className="font-mono-num font-normal text-slate-600">({m.email})</span>
-                            </div>
-                            <div className="text-slate-500">
-                              الدور: {m.role === 'owner' ? 'المالك' : m.role === 'admin' ? 'مشرف' : 'عضو'} · النطاق:{' '}
-                              {m.branchScopeId === 'ALL' ? 'كافة الفروع' : branches.find((b) => b.id === m.branchScopeId)?.name || m.branchScopeId}
-                            </div>
-                          </div>
-                          {m.role !== 'owner' && cloudMember?.role === 'owner' && (
-                            <button
-                              type="button"
-                              onClick={() => void removeCloudMember(m.uid)}
-                              className="px-2 py-1 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 font-semibold"
-                            >
-                              إيقاف فوري
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Installed PWA Update & Version Control Panel */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display font-bold text-sm text-[#0F2744]">
-              تحديثات التطبيق المثبت وإصدار النسخة (PWA)
-            </h2>
-            <StatusTag
-              label={isInstalled ? 'يعمل كتطبيق مستقل مثبّت' : 'يعمل عبر المتصفح'}
-              tone={isInstalled ? 'blue' : 'slate'}
-            />
-            <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-semibold">
-              الإصدار: {appVersion}
+            <span className="text-[11px] text-slate-500">
+              يدخل كل موظف بالاسم الأول أو رقم الجوال، وتتزامن بياناته مباشرة بدون دعوات.
             </span>
           </div>
-          <p className="text-xs text-slate-600">
-            يتيح هذا القسم جلب أي تعديلات أو تحديثات جديدة للنظام بعد تثبيته على الكمبيوتر أو الجوال مع الاحتفاظ الكامل بالبيانات والقيود المحلية.
-          </p>
-          <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
-            {lastCheckedAt && (
-              <span>
-                آخر فحص: <span className="font-mono-num">{formatDateTimeAr(lastCheckedAt)}</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto text-[11px]">
+            {users
+              .filter((u) => u.isActive)
+              .map((u) => (
+                <div
+                  key={u.id}
+                  className="bg-white border border-slate-200 rounded-md px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#0F2744] truncate">{u.fullName}</div>
+                    <div className="text-slate-600 truncate">
+                      {ROLE_LABELS[u.role]} ·{' '}
+                      {u.assignedBranchId === 'ALL'
+                        ? 'كافة الفروع'
+                        : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId}
+                    </div>
+                    <div className="font-mono-num text-[10px] text-slate-500 mt-0.5">
+                      دخول: {u.username} · جوال: {u.phone || '—'}
+                    </div>
+                  </div>
+                  <StatusTag
+                    label={u.mustChangePassword ? 'مرور أولية' : 'مؤمّن'}
+                    tone={u.mustChangePassword ? 'amber' : 'blue'}
+                  />
+                </div>
+              ))}
+          </div>
+          {cloudUser && cloudWorkspace && cloudMembers.length > 0 && (
+            <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>أجهزة النسخ السحابي المرتبطة: {cloudMembers.length}</span>
+              {cloudMember?.role === 'owner' && (
+                <div className="flex flex-wrap gap-1.5">
+                  {cloudMembers
+                    .filter((m) => m.role !== 'owner')
+                    .map((m) => (
+                      <button
+                        key={m.uid}
+                        type="button"
+                        onClick={() => void removeCloudMember(m.uid)}
+                        className="px-2 py-0.5 rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 font-semibold"
+                      >
+                        فصل جهاز {m.displayName}
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Multi-Platform Packaging (PWA / APK Android / iPad / EXE Windows) & Live Auto-Updates */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display font-bold text-sm text-[#0F2744]">
+                التشغيل والتثبيت المباشر على الجوال والآيباد والكمبيوتر (APK / PWA / EXE) والتحديث التلقائي
+              </h2>
+              <StatusTag
+                label={isInstalled ? 'يعمل كتطبيق مستقل مثبّت' : 'جاهز للتثبيت المباشر'}
+                tone={isInstalled ? 'blue' : 'slate'}
+              />
+              <span className="font-mono-num text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-semibold">
+                الإصدار: {appVersion}
               </span>
-            )}
-            {updateStatusNote && <span className="font-semibold text-[#1D4ED8]">{updateStatusNote}</span>}
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              تصل جميع التحديثات الجديدة مباشرة وفوراً دون الحاجة لإعادة نشر التطبيق أو فقدان البيانات المحلية؛ وذلك عبر التحديث التلقائي الفوري للتطبيق المثبت (PWA) وكذلك عبر إعدادات الغلاف الحي المرفقة في المشروع.
+            </p>
+            <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
+              {lastCheckedAt && (
+                <span>
+                  آخر فحص: <span className="font-mono-num">{formatDateTimeAr(lastCheckedAt)}</span>
+                </span>
+              )}
+              {updateStatusNote && <span className="font-semibold text-[#1D4ED8]">{updateStatusNote}</span>}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!isInstalled && <PWAInstallButton variant="card" />}
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={async () => {
+                const res = await checkForUpdates();
+                if (res === 'updated') {
+                  notify('يتوفر تحديث جديد — اضغط «تطبيق التحديث الآن»');
+                } else if (res === 'up_to_date') {
+                  notify('التطبيق المثبت محدث بآخر نسخة');
+                } else if (res === 'offline') {
+                  notify('أنت غير متصل — يمكنك فحص التحديثات فور عودة الشبكة', 'warning');
+                }
+              }}
+              className="px-3.5 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F2744] inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#1D4ED8] ${checkingUpdate ? 'animate-spin' : ''}`} />
+              <span>{checkingUpdate ? 'جاري الفحص...' : 'التحقق من وجود تحديثات'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void applyUpdate()}
+              className={`px-4 py-2 rounded-md text-xs font-bold inline-flex items-center gap-1.5 ${
+                needRefresh
+                  ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                  : 'bg-[#0F2744] hover:bg-[#16365D] text-white'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{needRefresh ? 'تطبيق التحديث الآن' : 'تحديث وإعادة تنشيط النسخة'}</span>
+            </button>
           </div>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-1">
+          <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1">
+            <div className="font-bold text-[#0F2744] flex items-center gap-1.5">
+              <Smartphone className="w-4 h-4 text-[#1D4ED8]" />
+              <span>تطبيق الجوال والآيباد (Android APK & iPadOS)</span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              مجهّز بتثبيت مباشر على الشاشة الرئيسية بالإضافة إلى إعداد تغليف Android الحي (<span className="font-mono-num font-semibold">capacitor.config.json</span>) المتصل بالخادم الحي بحيث تنعكس كل التحديثات الجديدة دون إعادة تثبيت الـ APK.
+            </p>
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-md p-3 space-y-1">
+            <div className="font-bold text-[#0F2744] flex items-center gap-1.5">
+              <Monitor className="w-4 h-4 text-[#1D4ED8]" />
+              <span>برنامج سطح المكتب (Windows EXE / PWA Desktop)</span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              مجهّز بملف غلاف Windows Electron الحي (<span className="font-mono-num font-semibold">electron/main.cjs</span>) الذي يفتح النظام بكامل الشاشة ويستقبل التحديثات الجديدة تلقائياً فور إطلاقها دون الحاجة لبناء EXE جديد في كل تعديل.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Training Project Documentation Package for All Users */}
+      <div className="bg-gradient-to-l from-slate-50 to-blue-50/70 border border-blue-200 rounded-lg p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-5 h-5 text-[#1D4ED8]" />
+            <h2 className="font-display font-bold text-base text-[#0F2744]">
+              ملف مشروع التدريب الشامل لجميع المستخدمين
+            </h2>
+            <StatusTag label="جاهز للطباعة والتوزيع" tone="blue" />
+          </div>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            دليل تدريبي متكامل يشمل خطوات الدخول بالاسم الأول أو الجوال أو البصمة، التغيير الإلزامي لكلمة المرور، آلية الحجز العام والرحلات والطرود وفصل سندات القبض (عند الركوب/الإرسال وعند النزول/الاستلام)، العهد والمحاسبة، والمزامنة التلقائية مع جدول جميع الموظفين ({users.length} موظفاً).
+          </p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {!isInstalled && <PWAInstallButton variant="card" />}
           <button
             type="button"
-            disabled={checkingUpdate}
-            onClick={async () => {
-              const res = await checkForUpdates();
-              if (res === 'updated') {
-                notify('يتوفر تحديث جديد — اضغط «تطبيق التحديث الآن»');
-              } else if (res === 'up_to_date') {
-                notify('التطبيق المثبت محدث بآخر نسخة');
-              } else if (res === 'offline') {
-                notify('أنت غير متصل — يمكنك فحص التحديثات فور عودة الشبكة', 'warning');
-              }
+            onClick={() => {
+              void exportTrainingProjectWordRTL({
+                companyName: settings.companyName,
+                companySubtitle: settings.companySubtitle,
+                branches,
+                users,
+                staff,
+              });
+              notify('تم تنزيل ملف مشروع التدريب الشامل بصيغة Word (.docx)');
             }}
-            className="px-3.5 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-[#0F2744] inline-flex items-center gap-1.5"
+            className="px-4 py-2 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-bold inline-flex items-center gap-1.5"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-[#1D4ED8] ${checkingUpdate ? 'animate-spin' : ''}`} />
-            <span>{checkingUpdate ? 'جاري الفحص...' : 'التحقق من وجود تحديثات'}</span>
+            <BookOpen className="w-4 h-4" />
+            <span>تنزيل ملف التدريب (Word)</span>
           </button>
           <button
             type="button"
-            onClick={() => void applyUpdate()}
-            className={`px-4 py-2 rounded-md text-xs font-bold inline-flex items-center gap-1.5 ${
-              needRefresh
-                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
-                : 'bg-[#0F2744] hover:bg-[#16365D] text-white'
-            }`}
+            onClick={() => {
+              downloadTrainingProjectHtml({
+                companyName: settings.companyName,
+                companySubtitle: settings.companySubtitle,
+                branches,
+                users,
+                staff,
+              });
+              notify('تم تنزيل الدليل التدريبي التفاعلي (HTML)');
+            }}
+            className="px-4 py-2 rounded-md border border-[#1D4ED8] bg-white hover:bg-blue-50 text-[#0F2744] text-xs font-bold inline-flex items-center gap-1.5"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>{needRefresh ? 'تطبيق التحديث الآن' : 'تحديث وإعادة تنشيط النسخة'}</span>
+            <FileDown className="w-4 h-4 text-[#1D4ED8]" />
+            <span>تنزيل الدليل التفاعلي (HTML)</span>
           </button>
         </div>
       </div>

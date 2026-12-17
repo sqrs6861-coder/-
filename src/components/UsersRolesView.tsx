@@ -1,10 +1,14 @@
 import React, {useMemo, useState} from 'react';
 import {
   Activity,
+  BookOpen,
   Building2,
   Check,
   Copy,
   Edit3,
+  Eye,
+  EyeOff,
+  FileDown,
   FileSpreadsheet,
   FileText,
   KeyRound,
@@ -31,7 +35,8 @@ import {
 } from '../utils/excelImporter';
 import {exportReportToWordRTL, exportTableToCsvRTL, exportTableToExcelRTL} from '../utils/exporters';
 import {formatDateTimeAr, generateId, normalizeDigits, normalizePhoneForLogin, todayISO} from '../utils/formatters';
-import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
+import {getFirstNameCredential, getInitialFirstNamePassword} from '../utils/passwordUtils';
+import {downloadTrainingProjectHtml, exportTrainingProjectWordRTL} from '../utils/trainingGuide';
 import {ExcelImportModal} from './ExcelImportModal';
 import {StatusTag} from './StatusBadge';
 import {StepHelpButton} from './StepHelp';
@@ -82,10 +87,13 @@ export const UsersRolesView: React.FC = () => {
   const {
     users,
     branches,
+    staff,
+    settings,
     activityLogs,
     currentUser,
     hasPermission,
     saveUser,
+    resetUserPasswordToInitial,
     deleteUser,
     rebuildOrgDirectory,
     notify,
@@ -98,8 +106,10 @@ export const UsersRolesView: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState<string>('ALL_FILTER');
   const [searchTerm, setSearchTerm] = useState('');
+  const [revealedPwIds, setRevealedPwIds] = useState<Record<string, boolean>>({});
   const [assignedPasswordNotice, setAssignedPasswordNotice] = useState<{
     fullName: string;
+    username: string;
     phone: string;
     temporaryPassword: string;
   } | null>(null);
@@ -119,7 +129,7 @@ export const UsersRolesView: React.FC = () => {
     department: '',
     responsibilities: '',
     phone: '',
-    password: INITIAL_ONBOARDING_PASSWORD,
+    password: '',
     role: 'parcel_officer' as UserRole,
     assignedBranchId: branches[0]?.id || 'ALL',
     permissions: ROLE_DEFAULT_PERMISSIONS.parcel_officer,
@@ -153,7 +163,7 @@ export const UsersRolesView: React.FC = () => {
       department: '',
       responsibilities: '',
       phone: '',
-      password: INITIAL_ONBOARDING_PASSWORD,
+      password: '',
       role: 'parcel_officer',
       assignedBranchId: branches[1]?.id || branches[0]?.id || 'ALL',
       permissions: [...ROLE_DEFAULT_PERMISSIONS.parcel_officer],
@@ -205,17 +215,24 @@ export const UsersRolesView: React.FC = () => {
       notify('يرجى إدخال الاسم الكامل ورقم الجوال المعتمد للدخول', 'warning');
       return;
     }
-    const cleanPassword = form.password.trim();
-    if (!editingId && !cleanPassword) {
-      notify('يرجى إدخال كلمة المرور الأولية للحساب الجديد', 'warning');
-      return;
-    }
     const existing = editingId ? users.find((u) => u.id === editingId) : undefined;
+    const firstNameCred = getFirstNameCredential(form.fullName.trim());
     const resolvedUsername =
       form.username.trim() ||
       existing?.username ||
-      `u_${normalizePhoneForLogin(form.phone) || Date.now().toString().slice(-6)}`;
+      firstNameCred ||
+      `موظف_${normalizePhoneForLogin(form.phone).slice(-4) || '01'}`;
+    const typedPassword = form.password.trim();
+    const effectivePassword = typedPassword || (!editingId ? firstNameCred || resolvedUsername : '');
+    if (!editingId && !effectivePassword) {
+      notify('يرجى إدخال الاسم الكامل أو كلمة المرور الأولية للحساب الجديد', 'warning');
+      return;
+    }
     const nowIso = new Date().toISOString();
+    const isInitialFirstName =
+      Boolean(effectivePassword) &&
+      (effectivePassword === firstNameCred || effectivePassword === resolvedUsername);
+
     const record: UserAccount = {
       id: existing?.id || generateId('USR'),
       staffId: existing?.staffId,
@@ -226,14 +243,15 @@ export const UsersRolesView: React.FC = () => {
       department: form.department.trim() || existing?.department,
       responsibilities: form.responsibilities.trim() || existing?.responsibilities,
       phone: form.phone.trim(),
-      pinCode: cleanPassword,
+      pinCode: effectivePassword,
       passwordHash: existing?.passwordHash,
-      mustChangePassword: cleanPassword
-        ? true
+      managedPasswordPreview: effectivePassword || existing?.managedPasswordPreview,
+      mustChangePassword: effectivePassword
+        ? isInitialFirstName
         : existing?.mustChangePassword,
-      passwordUpdatedAt: cleanPassword ? nowIso : existing?.passwordUpdatedAt,
-      passwordChangedBy: cleanPassword ? currentUser.fullName : existing?.passwordChangedBy,
-      passwordLength: cleanPassword ? cleanPassword.length : existing?.passwordLength,
+      passwordUpdatedAt: effectivePassword ? nowIso : existing?.passwordUpdatedAt,
+      passwordChangedBy: effectivePassword ? currentUser.fullName : existing?.passwordChangedBy,
+      passwordLength: effectivePassword ? effectivePassword.length : existing?.passwordLength,
       role: form.role,
       assignedBranchId: form.assignedBranchId,
       permissions: form.permissions,
@@ -243,37 +261,27 @@ export const UsersRolesView: React.FC = () => {
     };
     await saveUser(record);
     setModalOpen(false);
-    if (cleanPassword) {
+    if (effectivePassword) {
       setCopiedNoticePw(false);
       setAssignedPasswordNotice({
         fullName: record.fullName,
+        username: record.username,
         phone: record.phone,
-        temporaryPassword: cleanPassword,
+        temporaryPassword: effectivePassword,
       });
     }
   };
 
   const handleResetPasswordToDefault = async (u: UserAccount) => {
-    const nowIso = new Date().toISOString();
-    await saveUser(
-      {
-        ...u,
-        pinCode: INITIAL_ONBOARDING_PASSWORD,
-        passwordHash: hashUserPassword(u.id, INITIAL_ONBOARDING_PASSWORD),
-        mustChangePassword: true,
-        passwordUpdatedAt: nowIso,
-        passwordChangedBy: currentUser.fullName,
-        passwordLength: INITIAL_ONBOARDING_PASSWORD.length,
-      },
-      true
-    );
+    const firstNamePw = await resetUserPasswordToInitial(u.id);
+    if (!firstNamePw) return;
     setCopiedNoticePw(false);
     setAssignedPasswordNotice({
       fullName: u.fullName,
+      username: u.username || firstNamePw,
       phone: u.phone,
-      temporaryPassword: INITIAL_ONBOARDING_PASSWORD,
+      temporaryPassword: firstNamePw,
     });
-    notify(`تمت إعادة تعيين كلمة مرور (${u.fullName}) وسيُطلب تغييرها عند أول دخول`);
   };
 
   const auditModules = useMemo(() => {
@@ -379,7 +387,7 @@ export const UsersRolesView: React.FC = () => {
           ? 'الإدارة العامة والمركز الرئيسي (كافة الفروع)'
           : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId,
         u.permissions.length,
-        u.mustChangePassword ? 'افتراضية (12345)' : 'مخصصة ومؤمّنة',
+        u.mustChangePassword ? `أولية (${getInitialFirstNamePassword(u)})` : 'مغيّرة ومؤمّنة',
         u.isActive ? 'نشط' : 'موقوف',
       ]),
       {
@@ -392,7 +400,7 @@ export const UsersRolesView: React.FC = () => {
             `نشط: ${filteredUsers.filter((u) => u.isActive).length}`,
             `موقوف: ${filteredUsers.filter((u) => !u.isActive).length}`,
             filteredUsers.reduce((s, u) => s + u.permissions.length, 0),
-            `افتراضية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
+            `أولية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
             '',
           ],
         ],
@@ -415,7 +423,7 @@ export const UsersRolesView: React.FC = () => {
           ? 'الإدارة العامة والمركز الرئيسي (كافة الفروع)'
           : branches.find((b) => b.id === u.assignedBranchId)?.name || u.assignedBranchId,
         u.permissions.length,
-        u.mustChangePassword ? 'افتراضية (12345)' : 'مخصصة ومؤمّنة',
+        u.mustChangePassword ? `أولية (${getInitialFirstNamePassword(u)})` : 'مغيّرة ومؤمّنة',
         u.isActive ? 'نشط' : 'موقوف',
       ]),
       [
@@ -427,7 +435,7 @@ export const UsersRolesView: React.FC = () => {
           `نشط: ${filteredUsers.filter((u) => u.isActive).length}`,
           `موقوف: ${filteredUsers.filter((u) => !u.isActive).length}`,
           filteredUsers.reduce((s, u) => s + u.permissions.length, 0),
-          `افتراضية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
+          `أولية: ${filteredUsers.filter((u) => u.mustChangePassword).length}`,
           '',
         ],
       ]
@@ -444,11 +452,45 @@ export const UsersRolesView: React.FC = () => {
             إدارة الهيكل الإداري وحسابات الدخول والصلاحيات
           </h1>
           <p className="text-xs text-slate-600 mt-0.5">
-            تنظيم حسابات القيادة والفروع والرقابة والفصل بين المهام وضبط كلمات المرور وصلاحيات الوصول وفق المرجعية الإدارية المعتمدة.
+            اعتماد الاسم الأول كاسم دخول وكلمة مرور أولية مع تغيير إلزامي عند أول دخول، وإظهار الكلمة وتعديل الجوال والصلاحيات للمخولين.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StepHelpButton guideKey="users" label="تعليمات الخطوات" />
+          <button
+            type="button"
+            onClick={() => {
+              void exportTrainingProjectWordRTL({
+                companyName: settings.companyName,
+                companySubtitle: settings.companySubtitle,
+                branches,
+                users,
+                staff,
+              });
+              notify('تم تنزيل ملف مشروع التدريب الشامل بصيغة Word (.docx)');
+            }}
+            className="px-3 py-2 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-900 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-emerald-700" />
+            <span>ملف التدريب (Word)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              downloadTrainingProjectHtml({
+                companyName: settings.companyName,
+                companySubtitle: settings.companySubtitle,
+                branches,
+                users,
+                staff,
+              });
+              notify('تم تنزيل الدليل التدريبي التفاعلي (HTML)');
+            }}
+            className="px-3 py-2 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 text-xs font-bold text-[#0F2744] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <FileDown className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            <span>دليل التدريب (HTML)</span>
+          </button>
           <button
             type="button"
             onClick={() => void handleExportExcel()}
@@ -607,27 +649,53 @@ export const UsersRolesView: React.FC = () => {
                         {u.permissions.length} / {ALL_PERMISSIONS.length}
                       </td>
                       <td className="text-xs">
-                        <div className="inline-flex items-center gap-1 font-mono-num text-slate-700">
-                          <KeyRound className="w-3 h-3 shrink-0" />
-                          <span>{'•'.repeat(Math.min(12, Math.max(5, u.passwordLength || 5)))}</span>
-                        </div>
-                        <div className="mt-0.5">
-                          {u.mustChangePassword ? (
-                            <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                              افتراضية / مؤقتة — يلزم التغيير عند الدخول
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-semibold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
-                              مؤمّنة ومحدّثة
-                            </span>
-                          )}
-                        </div>
-                        {u.passwordUpdatedAt && (
-                          <div className="text-[10px] text-slate-500 mt-0.5">
-                            تحديث: <span className="font-mono-num">{formatDateTimeAr(u.passwordUpdatedAt)}</span>
-                            {u.passwordChangedBy ? ` · بواسطة ${u.passwordChangedBy}` : ''}
-                          </div>
-                        )}
+                        {(() => {
+                          const isRevealed = Boolean(revealedPwIds[u.id]);
+                          const displayPassword =
+                            u.managedPasswordPreview ||
+                            (u.mustChangePassword ? getInitialFirstNamePassword(u) : 'كلمة مرور شخصية');
+                          return (
+                            <>
+                              <div className="inline-flex items-center gap-1.5 font-mono-num text-slate-800">
+                                <KeyRound className="w-3 h-3 shrink-0 text-[#1D4ED8]" />
+                                <span className={isRevealed ? 'font-bold text-[#0F2744] bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200' : ''}>
+                                  {isRevealed
+                                    ? displayPassword
+                                    : '•'.repeat(Math.min(12, Math.max(5, u.passwordLength || displayPassword.length || 5)))}
+                                </span>
+                                {canManageUsers && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRevealedPwIds((prev) => ({...prev, [u.id]: !prev[u.id]}))
+                                    }
+                                    title={isRevealed ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور الحالية'}
+                                    className="p-0.5 rounded hover:bg-slate-100 text-slate-600"
+                                  >
+                                    {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="mt-1">
+                                {u.mustChangePassword ? (
+                                  <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded inline-block">
+                                    أولية ({getInitialFirstNamePassword(u)}) — يلزم التغيير عند الدخول
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-semibold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded inline-block">
+                                    مغيّرة ومؤمّنة
+                                  </span>
+                                )}
+                              </div>
+                              {u.passwordUpdatedAt && (
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  تحديث: <span className="font-mono-num">{formatDateTimeAr(u.passwordUpdatedAt)}</span>
+                                  {u.passwordChangedBy ? ` · بواسطة ${u.passwordChangedBy}` : ''}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="font-mono-num text-xs">
                         {u.lastLoginAt ? formatDateTimeAr(u.lastLoginAt) : '—'}
@@ -644,17 +712,17 @@ export const UsersRolesView: React.FC = () => {
                             <>
                               <button
                                 onClick={() => openEditUser(u)}
-                                title="تعديل الحساب والصلاحيات وكلمة المرور"
+                                title="تعديل الجوال والصلاحيات وكلمة المرور"
                                 className="p-1.5 rounded border border-slate-200 hover:bg-slate-100 text-slate-700"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 onClick={() => void handleResetPasswordToDefault(u)}
-                                title="إعادة تعيين كلمة المرور إلى 12345"
+                                title={`إعادة كلمة المرور إلى الاسم الأول (${getInitialFirstNamePassword(u)})`}
                                 className="px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold whitespace-nowrap"
                               >
-                                تصفير المرور
+                                إعادة للاسم الأول
                               </button>
                               {!isMe && (
                                 <>
@@ -690,7 +758,7 @@ export const UsersRolesView: React.FC = () => {
                     نشط: {filteredUsers.filter((u) => u.isActive).length} · موقوف: {filteredUsers.filter((u) => !u.isActive).length}
                   </td>
                   <td colSpan={4} className="font-mono-num">
-                    تستخدم الافتراضية: {filteredUsers.filter((u) => u.mustChangePassword).length} · مخصصة:{' '}
+                    بكلمة المرور الأولية: {filteredUsers.filter((u) => u.mustChangePassword).length} · مغيّرة:{' '}
                     {filteredUsers.filter((u) => !u.mustChangePassword).length}
                   </td>
                 </tr>
@@ -731,12 +799,12 @@ export const UsersRolesView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">اسم الدخول المختصر (اختياري)</label>
+                  <label className="block font-semibold text-slate-700 mb-1">اسم الدخول (الاسم الأول تلقائياً)</label>
                   <input
                     type="text"
                     value={form.username}
                     onChange={(e) => setForm({...form, username: e.target.value})}
-                    placeholder="يُنشأ تلقائياً من الجوال إذا تُرك فارغاً"
+                    placeholder={getFirstNameCredential(form.fullName) || 'يؤخذ تلقائياً من الاسم الأول'}
                     className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
                   />
                 </div>
@@ -752,7 +820,7 @@ export const UsersRolesView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    رقم الجوال للدخول المباشر *
+                    رقم الجوال للدخول والمزامنة *
                   </label>
                   <input
                     type="tel"
@@ -775,14 +843,19 @@ export const UsersRolesView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    {editingId ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء)' : 'كلمة المرور الأولية *'}
+                    {editingId ? 'كلمة مرور جديدة (اتركه فارغاً للإبقاء)' : 'كلمة المرور الأولية (تلقائياً: الاسم الأول)'}
                   </label>
                   <input
                     type="text"
-                    required={!editingId}
                     value={form.password}
                     onChange={(e) => setForm({...form, password: e.target.value})}
-                    placeholder={editingId ? 'اتركه فارغاً لعدم التغيير' : '12345'}
+                    placeholder={
+                      editingId
+                        ? 'اتركه فارغاً للإبقاء أو أدخل كلمة جديدة'
+                        : getFirstNameCredential(form.fullName)
+                        ? `الافتراضي: ${getFirstNameCredential(form.fullName)}`
+                        : 'تُضبط تلقائياً كالاسم الأول'
+                    }
                     className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
                   />
                 </div>
@@ -883,16 +956,16 @@ export const UsersRolesView: React.FC = () => {
         isOpen={importOpen}
         onClose={() => setImportOpen(false)}
         title="استيراد حسابات الموظفين والصلاحيات من Excel"
-        subtitle="ارفع قائمة الموظفين لإنشاء حساباتهم بكلمة المرور الأولية 12345 وتحديد الدور والفرع تلقائياً"
+        subtitle="ارفع قائمة الموظفين لإنشاء حساباتهم باعتماد الاسم الأول كاسم دخول وكلمة مرور أولية وتحديد الدور والفرع تلقائياً"
         templateFilename="نموذج-استيراد-الموظفين-والحسابات.xlsx"
         templateSheetName="المستخدمون"
         columns={[
           {key: 'employeeCode', label: 'الرقم الوظيفي', aliases: ['code', 'الكود'], example: 'EMP-601'},
-          {key: 'username', label: 'اسم الدخول', aliases: ['username', 'المستخدم'], required: true, example: 'salim_clerk2'},
+          {key: 'username', label: 'اسم الدخول', aliases: ['username', 'المستخدم'], example: 'سالم'},
           {key: 'fullName', label: 'الاسم الكامل', aliases: ['الاسم', 'full name'], required: true, example: 'سالم محمد العولقي'},
           {key: 'jobTitle', label: 'المسمى الوظيفي', aliases: ['الوظيفة', 'job'], example: 'صادر + وارد'},
           {key: 'phone', label: 'رقم الهاتف', aliases: ['الهاتف', 'phone'], example: '777888999'},
-          {key: 'pinCode', label: 'كلمة المرور', aliases: ['رمز pin', 'pin'], example: INITIAL_ONBOARDING_PASSWORD},
+          {key: 'pinCode', label: 'كلمة المرور', aliases: ['رمز pin', 'pin'], example: 'سالم'},
           {key: 'role', label: 'الدور الوظيفي', aliases: ['الدور', 'role'], example: 'صادر + وارد'},
           {key: 'branch', label: 'الفرع', aliases: ['نطاق الفرع', 'branch'], example: branches[1]?.name || 'فرع عدن'},
         ] satisfies ExcelColumnDef[]}
@@ -908,10 +981,11 @@ export const UsersRolesView: React.FC = () => {
           `${u.permissions.length} صلاحية`,
         ]}
         parseRow={(cells, rowIndex) => {
-          const username = normalizeExcelString(cells.username);
           const fullName = normalizeExcelString(cells.fullName);
+          const firstName = getFirstNameCredential(fullName);
+          const username = normalizeExcelString(cells.username) || firstName;
           if (!username || !fullName) {
-            return {errors: ['اسم الدخول والاسم الكامل مطلوبان']};
+            return {errors: ['الاسم الكامل مطلوب']};
           }
           const role = parseUserRoleInput(normalizeExcelString(cells.role));
           const rawBr = normalizeExcelString(cells.branch);
@@ -922,7 +996,7 @@ export const UsersRolesView: React.FC = () => {
           const assignedBranchId = isCentralRole(role)
             ? br?.id || 'ALL'
             : br?.id || branches[0]?.id || 'ALL';
-          const rawPass = normalizeExcelString(cells.pinCode) || INITIAL_ONBOARDING_PASSWORD;
+          const rawPass = normalizeExcelString(cells.pinCode) || firstName || username;
           const jobTitle = normalizeExcelString(cells.jobTitle) || ROLE_LABELS[role];
 
           return {
@@ -935,7 +1009,8 @@ export const UsersRolesView: React.FC = () => {
               jobTitle,
               phone: normalizeExcelString(cells.phone) || '',
               pinCode: rawPass,
-              mustChangePassword: rawPass === INITIAL_ONBOARDING_PASSWORD,
+              managedPasswordPreview: rawPass,
+              mustChangePassword: rawPass === firstName || rawPass === username,
               role,
               assignedBranchId,
               permissions: [...ROLE_DEFAULT_PERMISSIONS[role]],
@@ -1116,17 +1191,18 @@ export const UsersRolesView: React.FC = () => {
             </div>
             <div className="space-y-2 text-xs text-slate-700">
               <p>
-                تم حفظ وتشفير كلمة المرور لحساب <strong>{assignedPasswordNotice.fullName}</strong> (جوال:{' '}
+                تم حفظ وتشفير كلمة المرور لحساب <strong>{assignedPasswordNotice.fullName}</strong> (اسم الدخول:{' '}
+                <span className="font-bold text-[#1D4ED8]">{assignedPasswordNotice.username}</span> · جوال:{' '}
                 <span className="font-mono-num font-bold text-[#0F2744]">{assignedPasswordNotice.phone || '—'}</span>).
               </p>
               <div className="bg-slate-50 border border-slate-300 rounded-lg p-3 text-center space-y-1">
-                <div className="text-[11px] text-slate-500">كلمة المرور المؤقتة (تظهر لمرة واحدة الآن فقط):</div>
-                <div className="font-mono-num font-bold text-xl text-[#0F2744] tracking-widest select-all">
+                <div className="text-[11px] text-slate-500">كلمة المرور المعتمدة:</div>
+                <div className="font-mono-num font-bold text-xl text-[#0F2744] tracking-wide select-all">
                   {assignedPasswordNotice.temporaryPassword}
                 </div>
               </div>
               <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
-                سيُطلب من الموظف تغيير هذه الكلمة إجبارياً فور تسجيل دخوله الأول لضمان أمان حسابه.
+                إذا كانت كلمة المرور هي الاسم الأول، سيُطلب من الموظف تغييرها عند دخوله الأول، وتظهر كلمة المرور في قائمة المستخدمين للمخولين.
               </p>
             </div>
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
@@ -1135,7 +1211,7 @@ export const UsersRolesView: React.FC = () => {
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(
-                      `بيانات الدخول — سليم للنقل\nالجوال: ${assignedPasswordNotice.phone}\nكلمة المرور المؤقتة: ${assignedPasswordNotice.temporaryPassword}`
+                      `بيانات الدخول — سليم للنقل\nاسم الدخول: ${assignedPasswordNotice.username}\nالجوال: ${assignedPasswordNotice.phone}\nكلمة المرور: ${assignedPasswordNotice.temporaryPassword}`
                     );
                     setCopiedNoticePw(true);
                   } catch {

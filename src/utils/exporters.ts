@@ -1,4 +1,4 @@
-const OFFICIAL_BANNER_URL = '/assets/aistudio/WhatsApp_Image_2026-12-13_at_1.59.44_AM_1398433b.jpeg';
+const OFFICIAL_BANNER_URL = '/salim-emblem.jpg';
 const DEFAULT_FOOTER_NOTE = 'سليم للنقل الداخلي والطرود — هذا المستند صادر آلياً ومعتمد من الإدارة.';
 
 async function loadOfficialBannerBytes(): Promise<Uint8Array | null> {

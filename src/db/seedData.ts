@@ -16,7 +16,7 @@ import type {
   ViolationRecord,
 } from '../types/erp';
 import {DEFAULT_APPROVED_BANKS} from '../utils/formatters';
-import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
+import {getFirstNameCredential, hashUserPassword} from '../utils/passwordUtils';
 
 const now = new Date();
 const today = now.toISOString().slice(0, 10);
@@ -560,25 +560,29 @@ const OFFICIAL_ORG_ROSTER: OfficialMemberSeed[] = [
   },
 ];
 
-export const SEED_USERS: UserAccount[] = OFFICIAL_ORG_ROSTER.map((m) => ({
-  id: m.userId,
-  username: m.username,
-  employeeCode: m.employeeCode,
-  staffId: m.staffId,
-  fullName: m.fullName,
-  jobTitle: m.jobTitle,
-  department: m.department,
-  responsibilities: m.responsibilities,
-  phone: m.phone,
-  pinCode: '',
-  passwordHash: hashUserPassword(m.userId, INITIAL_ONBOARDING_PASSWORD),
-  mustChangePassword: true,
-  role: m.role,
-  assignedBranchId: m.assignedBranchId,
-  permissions: [...ROLE_DEFAULT_PERMISSIONS[m.role]],
-  isActive: true,
-  updatedAt: nowIso,
-}));
+export const SEED_USERS: UserAccount[] = OFFICIAL_ORG_ROSTER.map((m) => {
+  const firstNameLogin = getFirstNameCredential(m.fullName) || m.username;
+  return {
+    id: m.userId,
+    username: firstNameLogin,
+    employeeCode: m.employeeCode,
+    staffId: m.staffId,
+    fullName: m.fullName,
+    jobTitle: m.jobTitle,
+    department: m.department,
+    responsibilities: m.responsibilities,
+    phone: m.phone,
+    pinCode: '',
+    passwordHash: hashUserPassword(m.userId, firstNameLogin),
+    managedPasswordPreview: firstNameLogin,
+    mustChangePassword: true,
+    role: m.role,
+    assignedBranchId: m.assignedBranchId,
+    permissions: [...ROLE_DEFAULT_PERMISSIONS[m.role]],
+    isActive: true,
+    updatedAt: nowIso,
+  };
+});
 
 export const SEED_STAFF: StaffMember[] = OFFICIAL_ORG_ROSTER.map((m) => ({
   id: m.staffId,

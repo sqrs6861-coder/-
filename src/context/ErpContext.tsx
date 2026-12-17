@@ -41,7 +41,15 @@ import {
   type CloudWorkspaceInfo,
 } from '../services/firebaseSync';
 import {useOnlineStatus} from '../hooks/usePWA';
-import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD, verifyUserPassword} from '../utils/passwordUtils';
+import {
+  getFirstNameCredential,
+  getInitialFirstNamePassword,
+  hashUserPassword,
+  INITIAL_ONBOARDING_PASSWORD,
+  normalizeArabicCredential,
+  verifyUserPassword,
+} from '../utils/passwordUtils';
+import {authenticateWithBiometric} from '../utils/biometricAuth';
 import type {
   AccountingEntry,
   ActiveTab,
@@ -161,8 +169,10 @@ interface ErpContextValue {
   // Context / Auth, Branch isolation & Users
   isAuthenticated: boolean;
   loginWithCredentials: (identifier: string, password: string) => Promise<{ok: boolean; error?: string; user?: UserAccount}>;
+  loginWithBiometric: (targetUserId?: string) => Promise<{ok: boolean; error?: string; user?: UserAccount}>;
   logoutUser: () => void;
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<{ok: boolean; error?: string}>;
+  resetUserPasswordToInitial: (userId: string) => Promise<string | null>;
   setActiveBranchId: (branchId: string) => Promise<void>;
   switchUser: (userId: string, pinCode?: string) => Promise<boolean>;
   saveUser: (user: UserAccount, silent?: boolean) => Promise<void>;
@@ -432,7 +442,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
   const syncInFlightRef = useRef(false);
   const initialSyncDoneRef = useRef(false);
-  const localServerUnavailableRef = useRef(false);
+  const localServerRetryAtRef = useRef<number>(0);
   const knownCloudKeysRef = useRef<Set<string>>(new Set());
   const syncNowRef = useRef<((options?: {silent?: boolean; forceFull?: boolean}) => Promise<void>) | null>(null);
 
@@ -443,14 +453,18 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [cloudMembers, setCloudMembers] = useState<CloudMemberInfo[]>([]);
   const [cloudInvites, setCloudInvites] = useState<CloudInviteInfo[]>([]);
   const [cloudInviteCodes, setCloudInviteCodes] = useState<CloudInviteCodeInfo[]>([]);
-  const [pendingInviteCode, setPendingInviteCode] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    const param = new URLSearchParams(window.location.search).get('invite') || '';
-    return normalizeInviteCodeKey(param);
-  });
-  const pendingInviteCodeRef = useRef<string>(pendingInviteCode);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string>('');
+  const pendingInviteCodeRef = useRef<string>('');
   const [cloudConnecting, setCloudConnecting] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.location.search.includes('invite=')) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('invite');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, []);
 
   const applySnapshot = useCallback((snap: FullAppSnapshot) => {
     setBranches(snap.branches);
@@ -1088,19 +1102,19 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           }
         }
 
-        // Local Express / Custom Server Fallback when cloud account is not signed in
-        if (isSilent && localServerUnavailableRef.current) {
+        // Local Express / Custom Server Automatic Sync when cloud account is not signed in
+        if (isSilent && Date.now() < localServerRetryAtRef.current) {
           return;
         }
         if (!isSilent) {
-          localServerUnavailableRef.current = false;
+          localServerRetryAtRef.current = 0;
         }
 
         if (syncQueue.length > 0) {
           const pushRes = await syncPendingWithServer(syncQueue, settings);
           if (!pushRes.ok) {
             if (pushRes.serverUnavailable) {
-              localServerUnavailableRef.current = true;
+              localServerRetryAtRef.current = Date.now() + 25000;
             }
             if (!isSilent) {
               notify(pushRes.error || 'تعذرت المزامنة مع الخادم', 'warning');
@@ -1116,14 +1130,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         const pullRes = await pullAndMergeFromServer(settings.customSyncUrl, {forceFull: !isSilent || forceFull});
         if (!pullRes.ok) {
           if (pullRes.serverUnavailable) {
-            localServerUnavailableRef.current = true;
+            localServerRetryAtRef.current = Date.now() + 25000;
           }
           if (!isSilent) {
             notify(pullRes.error || 'تعذر سحب التحديثات من الخادم', 'warning');
           }
           return;
         }
-        localServerUnavailableRef.current = false;
+        localServerRetryAtRef.current = 0;
 
         if (pullRes.changed && pullRes.snapshot) {
           applyRemoteSnapshotPreservingSession(pullRes.snapshot);
@@ -1300,11 +1314,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   ): Promise<{ok: boolean; error?: string; user?: UserAccount}> => {
     const cleanRaw = normalizeDigits(identifier).trim();
     const cleanId = cleanRaw.toLowerCase();
+    const cleanAr = normalizeArabicCredential(cleanRaw);
     const cleanPhone = normalizePhoneForLogin(cleanRaw);
     const cleanPass = password.trim();
     const normalizedPassDigits = normalizeDigits(cleanPass);
     if (!cleanId || !cleanPass) {
-      return {ok: false, error: 'يرجى إدخال رقم الجوال المسجل وكلمة المرور'};
+      return {ok: false, error: 'يرجى إدخال الاسم الأول أو رقم الجوال المسجل وكلمة المرور'};
     }
     const target = users.find((u) => {
       if (cleanPhone.length >= 6) {
@@ -1315,9 +1330,11 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         }
       }
       if (
-        u.username.toLowerCase() === cleanId ||
+        u.username.trim().toLowerCase() === cleanId ||
+        normalizeArabicCredential(u.username) === cleanAr ||
+        normalizeArabicCredential(getFirstNameCredential(u.fullName)) === cleanAr ||
         (u.employeeCode && u.employeeCode.toLowerCase() === cleanId) ||
-        u.fullName.trim().toLowerCase() === cleanId ||
+        normalizeArabicCredential(u.fullName) === cleanAr ||
         u.id.toLowerCase() === cleanId
       ) {
         return true;
@@ -1327,7 +1344,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     if (!target) {
       return {
         ok: false,
-        error: 'بيانات الدخول غير مطابقة — تأكد من رقم الجوال المسجل لدى الإدارة أو الرقم الوظيفي',
+        error: 'بيانات الدخول غير مطابقة — تأكد من الاسم الأول للمستخدم أو رقم الجوال المسجل',
       };
     }
     if (!target.isActive) {
@@ -1340,6 +1357,33 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return {ok: false, error: 'كلمة المرور غير صحيحة'};
     }
     const updated = await applyAuthenticatedUser(target, true);
+    return {ok: true, user: updated};
+  };
+
+  const loginWithBiometric = async (
+    targetUserId?: string
+  ): Promise<{ok: boolean; error?: string; user?: UserAccount}> => {
+    const bioResult = await authenticateWithBiometric(targetUserId);
+    if (!bioResult.ok || !bioResult.userId) {
+      return {ok: false, error: bioResult.error || 'تعذر التحقق بالبصمة'};
+    }
+    const target = users.find((u) => u.id === bioResult.userId);
+    if (!target) {
+      return {ok: false, error: 'الحساب المرتبط بهذه البصمة غير موجود في قائمة المستخدمين'};
+    }
+    if (!target.isActive) {
+      return {ok: false, error: 'هذا الحساب موقوف حالياً من قِبل الإدارة'};
+    }
+    const updated = await applyAuthenticatedUser(target, false);
+    void recordUserActivity(
+      'تسجيل دخول بالبصمة',
+      'الحساب والجلسة',
+      target.id,
+      `تحقق بيومتري ناجح عبر البصمة للمستخدم ${target.fullName}`,
+      updated,
+      target.assignedBranchId
+    );
+    notify(`تم تسجيل الدخول بالبصمة الحيوية بنجاح — مرحباً ${target.fullName}`);
     return {ok: true, user: updated};
   };
 
@@ -1374,8 +1418,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     if (cleanNext.length < 4) {
       return {ok: false, error: 'يجب أن تتكون كلمة المرور الجديدة من 4 خانات على الأقل'};
     }
-    if (cleanNext === INITIAL_ONBOARDING_PASSWORD) {
-      return {ok: false, error: 'يرجى اختيار كلمة مرور جديدة مختلفة عن كلمة المرور الافتراضية (12345)'};
+    const initialFirstNamePass = getInitialFirstNamePassword(currentUser);
+    if (
+      normalizeArabicCredential(cleanNext) === normalizeArabicCredential(initialFirstNamePass) ||
+      cleanNext === INITIAL_ONBOARDING_PASSWORD
+    ) {
+      return {
+        ok: false,
+        error: `يرجى اختيار كلمة مرور شخصية جديدة مختلفة عن الكلمة الأولية (${initialFirstNamePass})`,
+      };
     }
     const nowIso = new Date().toISOString();
     const updatedUser: UserAccount = {
@@ -1383,6 +1434,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       pinCode: '',
       passwordHash: hashUserPassword(currentUser.id, cleanNext),
       mustChangePassword: false,
+      managedPasswordPreview: cleanNext,
       passwordUpdatedAt: nowIso,
       passwordChangedBy: currentUser.fullName,
       passwordLength: cleanNext.length,
@@ -1394,12 +1446,46 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       'تغيير كلمة المرور',
       'الحساب والجلسة',
       currentUser.id,
-      `قام ${currentUser.fullName} بتعيين كلمة مرور جديدة وتأمين الحساب`,
+      `قام ${currentUser.fullName} بتعيين كلمة مرور جديدة وتحديث قائمة المستخدمين`,
       updatedUser
     );
     void syncNowRef.current?.({silent: true});
     notify('تم تحديث كلمة المرور بنجاح وتأمين الحساب');
     return {ok: true};
+  };
+
+  const resetUserPasswordToInitial = async (userId: string): Promise<string | null> => {
+    if (!hasPermission('manage_users')) {
+      notify('إعادة تعيين كلمات مرور المستخدمين تتطلب صلاحية إدارة الصلاحيات', 'error');
+      return null;
+    }
+    const target = users.find((u) => u.id === userId);
+    if (!target) return null;
+    const nowIso = new Date().toISOString();
+    const firstNameLogin = getFirstNameCredential(target.fullName) || target.username.trim();
+    const updated: UserAccount = {
+      ...target,
+      username: firstNameLogin,
+      pinCode: '',
+      passwordHash: hashUserPassword(target.id, firstNameLogin),
+      mustChangePassword: true,
+      managedPasswordPreview: firstNameLogin,
+      passwordUpdatedAt: nowIso,
+      passwordChangedBy: currentUser.fullName,
+      passwordLength: firstNameLogin.length,
+      updatedAt: nowIso,
+    };
+    setUsers((prev) => prev.map((u) => (u.id === target.id ? updated : u)));
+    enqueueResult(await upsertRecordWithOutbox('users', updated));
+    void recordUserActivity(
+      'إعادة تعيين كلمة المرور للاسم الأول',
+      'المستخدمين والصلاحيات',
+      target.id,
+      `أعاد ${currentUser.fullName} حساب ${target.fullName} إلى كلمة المرور الأولية (${firstNameLogin})`
+    );
+    void syncNowRef.current?.({silent: true});
+    notify(`تمت إعادة تعيين دخول ${target.fullName} إلى الاسم الأول (${firstNameLogin}) وسيُطلب تغييره عند الدخول`);
+    return firstNameLogin;
   };
 
   const switchUser = async (userId: string, pinCode?: string): Promise<boolean> => {
@@ -1425,12 +1511,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('تعديل أو إنشاء حسابات المستخدمين يتطلب صلاحية إدارة الصلاحيات', 'error');
       return;
     }
-    const cleanUsername = user.username.trim();
+    const cleanUsername = user.username.trim() || getFirstNameCredential(user.fullName);
     const cleanPhone = normalizeDigits(user.phone || '').trim();
     const cleanPhoneNorm = normalizePhoneForLogin(cleanPhone);
 
     const duplicateUsername = users.find(
-      (u) => u.id !== user.id && u.username.trim().toLowerCase() === cleanUsername.toLowerCase()
+      (u) => u.id !== user.id && normalizeArabicCredential(u.username) === normalizeArabicCredential(cleanUsername)
     );
     if (duplicateUsername) {
       notify(`اسم الدخول (${cleanUsername}) مستخدم بالفعل لموظف آخر (${duplicateUsername.fullName}) — يُمنع مشاركة الحسابات`, 'error');
@@ -1450,14 +1536,21 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const nowIso = new Date().toISOString();
     const existing = users.find((u) => u.id === user.id);
     const rawNewPass = user.pinCode ? user.pinCode.trim() : '';
+    const defaultFirstPass = getFirstNameCredential(user.fullName) || cleanUsername;
     const passwordHash = rawNewPass
       ? hashUserPassword(user.id, rawNewPass)
-      : user.passwordHash || existing?.passwordHash || hashUserPassword(user.id, INITIAL_ONBOARDING_PASSWORD);
+      : user.passwordHash || existing?.passwordHash || hashUserPassword(user.id, defaultFirstPass);
     const mustChangePassword = rawNewPass
       ? typeof user.mustChangePassword === 'boolean'
         ? user.mustChangePassword
-        : rawNewPass === INITIAL_ONBOARDING_PASSWORD
-      : user.mustChangePassword ?? existing?.mustChangePassword ?? false;
+        : normalizeArabicCredential(rawNewPass) === normalizeArabicCredential(defaultFirstPass)
+      : user.mustChangePassword ?? existing?.mustChangePassword ?? true;
+
+    const managedPasswordPreview = rawNewPass
+      ? rawNewPass
+      : user.managedPasswordPreview ||
+        existing?.managedPasswordPreview ||
+        (mustChangePassword ? defaultFirstPass : undefined);
 
     const record: UserAccount = {
       ...user,
@@ -1466,6 +1559,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       pinCode: '',
       passwordHash,
       mustChangePassword,
+      managedPasswordPreview,
       passwordUpdatedAt: rawNewPass ? nowIso : user.passwordUpdatedAt || existing?.passwordUpdatedAt,
       passwordChangedBy: rawNewPass ? currentUser.fullName : user.passwordChangedBy || existing?.passwordChangedBy,
       passwordLength: rawNewPass ? rawNewPass.length : user.passwordLength ?? existing?.passwordLength,
@@ -1476,6 +1570,20 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return exists ? prev.map((u) => (u.id === record.id ? record : u)) : [...prev, record];
     });
     enqueueResult(await upsertRecordWithOutbox('users', record));
+
+    if (record.id === settings.activeUserId) {
+      const nextActiveSettings: AppSettings = {
+        ...settings,
+        operatorName: record.fullName,
+        activeBranchId:
+          record.assignedBranchId === 'ALL'
+            ? settings.activeBranchId || 'ALL'
+            : record.assignedBranchId,
+      };
+      setSettings(nextActiveSettings);
+      await saveSettingsDB(nextActiveSettings);
+    }
+
     void recordUserActivity(
       existing ? (rawNewPass ? 'تحديث بيانات وكلمة مرور مستخدم' : 'تعديل مستخدم') : 'إنشاء مستخدم',
       'المستخدمين والصلاحيات',
@@ -1497,8 +1605,10 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       }
     }
 
+    void syncNowRef.current?.({silent: true});
+
     if (!silent) {
-      notify(`تم حفظ بيانات المستخدم ${record.fullName}`);
+      notify(`تم حفظ بيانات المستخدم ${record.fullName} ومزامنتها تلقائياً`);
     }
   };
 
@@ -1520,12 +1630,13 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       id,
       `حذف حساب المستخدم ${target?.fullName || id}`
     );
+    void syncNowRef.current?.({silent: true});
     notify('تم حذف حساب المستخدم');
   };
 
   const updateSettings = async (partial: Partial<AppSettings>) => {
     if (partial.customSyncUrl !== undefined && partial.customSyncUrl !== settings.customSyncUrl) {
-      localServerUnavailableRef.current = false;
+      localServerRetryAtRef.current = 0;
     }
     const merged: AppSettings = {...settings, ...partial};
     const nextEnabled: CurrencyCode[] = (['YER_NEW', 'YER', 'SAR', 'USD'] as CurrencyCode[]).filter(
@@ -1820,21 +1931,23 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     if (createReceiptVoucher && record.paymentMethod !== 'آجل' && paidNow > 0) {
       const existingAcc = accounting.find(
         (a) =>
-          (record.receiptAccountingEntryId && a.id === record.receiptAccountingEntryId) ||
-          (record.receiptVoucherNumber && a.voucherNumber === record.receiptVoucherNumber)
+          a.id !== record.alightingReceiptAccountingEntryId &&
+          a.voucherNumber !== record.alightingReceiptVoucherNumber &&
+          a.receiptStage !== 'alighting' &&
+          ((record.receiptAccountingEntryId && a.id === record.receiptAccountingEntryId) ||
+            (record.receiptVoucherNumber && a.voucherNumber === record.receiptVoucherNumber))
       );
       const entryId = existingAcc?.id || record.receiptAccountingEntryId || generateId('ACC');
       const voucherNumber =
         record.receiptVoucherNumber?.trim() ||
         existingAcc?.voucherNumber ||
-        `RV-${Date.now().toString().slice(-6)}`;
+        `RVB-${Date.now().toString().slice(-6)}`;
       const brName = branches.find((b) => b.id === record.branchId)?.name || 'صندوق الفرع';
-      const payDesc = formatPaymentDetailLabel({
+      const payMethodOnly = formatPaymentDetailLabel({
         paymentMethod: record.paymentMethod,
-        cashPaymentMode: record.cashPaymentMode,
-        boardingAlightingTiming: record.boardingAlightingTiming,
+        cashPaymentMode: 'نقدي بالكامل',
         paidNowAmount: paidNow,
-        remainingAmount: record.remainingAmount,
+        remainingAmount: 0,
         currency: record.currency,
         transferDestinationType: record.transferDestinationType,
         transferTargetName: record.transferTargetName,
@@ -1850,13 +1963,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         accountPartyType: 'صندوق فرع',
         partyId: record.branchId,
         partyName: brName,
-        description: `تحصيل ${record.bookingType === 'general' ? 'حجز عام' : 'تذكرة راكب'} ${record.ticketNumber} — ${record.passengerName} [${payDesc}]`,
+        description: `سند قبض عند الركوب — ${record.bookingType === 'general' ? 'حجز عام' : 'تذكرة راكب'} ${record.ticketNumber} — ${record.passengerName} — المبلغ المقبوض عند الركوب فقط: ${paidNow} ${record.currency} (${payMethodOnly})`,
         debit: paidNow,
         credit: 0,
         currency: record.currency,
         exchangeRateToYer: record.exchangeRateToYer || getRateForCurrency(record.currency),
         referenceModule: 'trips',
         referenceId: record.tripId || record.id,
+        receiptStage: 'boarding',
         createdBy: existingAcc?.createdBy || settings.operatorName,
         createdAt: existingAcc?.createdAt || nowIso,
         updatedAt: nowIso,
@@ -1902,12 +2016,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     const existingAlighting = accounting.find(
       (a) =>
-        (found.alightingReceiptAccountingEntryId && a.id === found.alightingReceiptAccountingEntryId) ||
-        (found.alightingReceiptVoucherNumber && a.voucherNumber === found.alightingReceiptVoucherNumber) ||
-        (a.referenceModule === 'trips' &&
-          a.voucherType === 'سند قبض' &&
-          a.description.includes(found.ticketNumber) &&
-          (a.description.includes('تحصيل المتبقي') || a.description.includes('عند النزول')))
+        a.id !== found.receiptAccountingEntryId &&
+        a.voucherNumber !== found.receiptVoucherNumber &&
+        a.receiptStage !== 'boarding' &&
+        ((found.alightingReceiptAccountingEntryId && a.id === found.alightingReceiptAccountingEntryId) ||
+          (found.alightingReceiptVoucherNumber && a.voucherNumber === found.alightingReceiptVoucherNumber) ||
+          (a.referenceModule === 'trips' &&
+            a.voucherType === 'سند قبض' &&
+            a.description.includes(found.ticketNumber) &&
+            (a.receiptStage === 'alighting' || a.description.includes('تحصيل المتبقي عند النزول'))))
     );
     if (existingAlighting) {
       if (!found.alightingReceiptAccountingEntryId || !found.alightingReceiptVoucherNumber) {
@@ -1949,7 +2066,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       trip?.destinationBranchId ||
       found.branchId;
     const brName = branches.find((b) => b.id === targetBranchId)?.name || 'صندوق الفرع المستلم';
-    const voucherNumber = found.alightingReceiptVoucherNumber || `RV-${Date.now().toString().slice(-6)}`;
+    const voucherNumber = found.alightingReceiptVoucherNumber || `ARV-${Date.now().toString().slice(-6)}`;
     const entryId = found.alightingReceiptAccountingEntryId || generateId('ACC');
 
     const arrivalEntry: AccountingEntry = {
@@ -1961,15 +2078,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       accountPartyType: 'صندوق فرع',
       partyId: targetBranchId,
       partyName: brName,
-      description: `تحصيل المتبقي عند النزول — ${found.bookingType === 'general' ? 'حجز عام' : 'تذكرة'} ${found.ticketNumber} (${found.passengerName})${
-        paidNow > 0 ? ` [المدفوع مسبقاً عند الركوب: ${paidNow}]` : ''
-      }`,
+      description: `تحصيل المتبقي عند النزول — ${found.bookingType === 'general' ? 'حجز عام' : 'تذكرة'} ${found.ticketNumber} (${found.passengerName}) — المبلغ المقبوض عند النزول فقط: ${remaining} ${found.currency}`,
       debit: remaining,
       credit: 0,
       currency: found.currency,
       exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
       referenceModule: 'trips',
       referenceId: found.tripId || found.id,
+      receiptStage: 'alighting',
       createdBy: currentUser.fullName,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1994,11 +2110,11 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       'تحصيل متبقي تذكرة وسند قبض',
       'الرحلات والركاب',
       bookingId,
-      `تحصيل المتبقي (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber} للراكب ${found.passengerName}`,
+      `تحصيل المتبقي عند النزول (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber} للراكب ${found.passengerName}`,
       undefined,
       targetBranchId
     );
-    notify(`تم تحصيل المبلغ المتبقي (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
+    notify(`تم تحصيل المبلغ المتبقي عند النزول (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
     return arrivalEntry;
   };
 
@@ -2029,12 +2145,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     const existing = accounting.find(
       (a) =>
-        (found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
-        (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
-        (a.referenceModule === 'trips' &&
-          a.voucherType === 'سند قبض' &&
-          a.description.includes(found.ticketNumber) &&
-          !a.description.includes('تحصيل المتبقي'))
+        a.id !== found.alightingReceiptAccountingEntryId &&
+        a.voucherNumber !== found.alightingReceiptVoucherNumber &&
+        a.receiptStage !== 'alighting' &&
+        ((found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
+          (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
+          (a.referenceModule === 'trips' &&
+            a.voucherType === 'سند قبض' &&
+            a.description.includes(found.ticketNumber) &&
+            !a.description.includes('تحصيل المتبقي عند النزول') &&
+            !a.description.includes('سند قبض المتبقي عند النزول')))
     );
     if (existing) {
       if (!found.receiptAccountingEntryId || !found.receiptVoucherNumber) {
@@ -2051,6 +2171,10 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
 
     if (paidNow <= 0 || found.paymentMethod === 'آجل') {
+      if (mode === 'initial') {
+        notify('لم يُقبض أي مبلغ عند الركوب لهذه التذكرة — يمكن قطع سند المتبقي عند النزول', 'warning');
+        return null;
+      }
       if (remaining > 0) {
         return await collectBookingRemainingVoucher(bookingId);
       }
@@ -2337,20 +2461,22 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     if (createReceiptVoucher && record.paymentMethod !== 'آجل' && paidAtSend > 0) {
       const existingAcc = accounting.find(
         (a) =>
-          (record.receiptAccountingEntryId && a.id === record.receiptAccountingEntryId) ||
-          (record.receiptVoucherNumber && a.voucherNumber === record.receiptVoucherNumber)
+          a.id !== record.deliveryReceiptAccountingEntryId &&
+          a.voucherNumber !== record.deliveryReceiptVoucherNumber &&
+          a.receiptStage !== 'delivery' &&
+          ((record.receiptAccountingEntryId && a.id === record.receiptAccountingEntryId) ||
+            (record.receiptVoucherNumber && a.voucherNumber === record.receiptVoucherNumber))
       );
       const entryId = existingAcc?.id || record.receiptAccountingEntryId || generateId('ACC');
       const voucherNumber =
         record.receiptVoucherNumber?.trim() ||
         existingAcc?.voucherNumber ||
-        `RV-${Date.now().toString().slice(-6)}`;
-      const payDesc = formatPaymentDetailLabel({
+        `RVS-${Date.now().toString().slice(-6)}`;
+      const sendPayMethodOnly = formatPaymentDetailLabel({
         paymentMethod: record.paymentMethod || 'نقدي',
-        cashPaymentMode: record.cashPaymentMode,
-        boardingAlightingTiming: record.boardingAlightingTiming,
+        cashPaymentMode: 'نقدي بالكامل',
         paidNowAmount: paidAtSend,
-        remainingAmount: record.dueAtReceiveAmount,
+        remainingAmount: 0,
         currency: record.currency,
         transferDestinationType: record.transferDestinationType,
         transferTargetName: record.transferTargetName,
@@ -2366,15 +2492,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         accountPartyType: 'عميل/مرسل',
         partyId: `sender-${record.senderPhone}`,
         partyName: record.senderName,
-        description: `أجرة شحن بوليصة طرد ${record.trackingNumber}${
-          record.parcelVoucherNumber?.trim() ? ` — سند رسالة/طرد: ${record.parcelVoucherNumber.trim()}` : ''
-        } [${payDesc}]`,
+        description: `سند قبض عند الإرسال — بوليصة طرد ${record.trackingNumber}${
+          record.parcelVoucherNumber?.trim() ? ` — سند طرد: ${record.parcelVoucherNumber.trim()}` : ''
+        } — المبلغ المقبوض عند الإرسال فقط: ${paidAtSend} ${record.currency} (${sendPayMethodOnly})`,
         debit: paidAtSend,
         credit: 0,
         currency: record.currency,
         exchangeRateToYer: record.exchangeRateToYer || getRateForCurrency(record.currency),
         referenceModule: 'parcels',
         referenceId: record.id,
+        receiptStage: 'send',
         createdBy: existingAcc?.createdBy || settings.operatorName,
         createdAt: existingAcc?.createdAt || nowIso,
         updatedAt: nowIso,
@@ -2418,12 +2545,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     const existingDelivery = accounting.find(
       (a) =>
-        (found.deliveryReceiptAccountingEntryId && a.id === found.deliveryReceiptAccountingEntryId) ||
-        (found.deliveryReceiptVoucherNumber && a.voucherNumber === found.deliveryReceiptVoucherNumber) ||
-        (a.referenceModule === 'parcels' &&
-          a.referenceId === found.id &&
-          a.voucherType === 'سند قبض' &&
-          (a.description.includes('عند التسليم') || a.description.includes('المتبقي')))
+        a.id !== found.receiptAccountingEntryId &&
+        a.voucherNumber !== found.receiptVoucherNumber &&
+        a.receiptStage !== 'send' &&
+        ((found.deliveryReceiptAccountingEntryId && a.id === found.deliveryReceiptAccountingEntryId) ||
+          (found.deliveryReceiptVoucherNumber && a.voucherNumber === found.deliveryReceiptVoucherNumber) ||
+          (a.referenceModule === 'parcels' &&
+            a.referenceId === found.id &&
+            a.voucherType === 'سند قبض' &&
+            (a.receiptStage === 'delivery' || a.description.includes('تحصيل المتبقي عند التسليم'))))
     );
     if (existingDelivery) {
       if (!found.deliveryReceiptAccountingEntryId || !found.deliveryReceiptVoucherNumber) {
@@ -2440,12 +2570,6 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return existingDelivery;
     }
 
-    const paidAtSend =
-      typeof found.paidAtSendAmount === 'number'
-        ? found.paidAtSendAmount
-        : found.paymentType === 'مدفوع مسبقاً' && found.paymentMethod !== 'آجل'
-        ? found.shippingFee
-        : 0;
     const dueReceive =
       typeof found.dueAtReceiveAmount === 'number'
         ? found.dueAtReceiveAmount
@@ -2461,7 +2585,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const nowIso = new Date().toISOString();
     const branchId = collectingBranchId || found.receiverBranchId;
     const brName = branches.find((b) => b.id === branchId)?.name || 'فرع الاستلام';
-    const voucherNumber = found.deliveryReceiptVoucherNumber || `RV-${Date.now().toString().slice(-6)}`;
+    const voucherNumber = found.deliveryReceiptVoucherNumber || `DRV-${Date.now().toString().slice(-6)}`;
     const entryId = found.deliveryReceiptAccountingEntryId || generateId('ACC');
 
     const entry: AccountingEntry = {
@@ -2473,15 +2597,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       accountPartyType: 'عميل/مرسل',
       partyId: `receiver-${found.receiverPhone}`,
       partyName: found.receiverName,
-      description: `تحصيل المتبقي عند التسليم لبوليصة الطرد ${found.trackingNumber}${
-        paidAtSend > 0 ? ` [المدفوع مسبقاً عند الإرسال: ${paidAtSend}]` : ''
-      }`,
+      description: `تحصيل المتبقي عند الاستلام والتسليم — بوليصة طرد ${found.trackingNumber} — المبلغ المقبوض عند الاستلام فقط: ${dueReceive} ${found.currency}`,
       debit: dueReceive,
       credit: 0,
       currency: found.currency,
       exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
       referenceModule: 'parcels',
       referenceId: found.id,
+      receiptStage: 'delivery',
       createdBy: currentUser.fullName,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -2497,7 +2620,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
               status: 'تم التسليم' as ParcelStatus,
               timestamp: nowIso,
               branchName: brName,
-              note: `تحصيل المبلغ المتبقي (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber} بواسطة ${currentUser.fullName}`,
+              note: `تحصيل المبلغ المتبقي عند الاستلام (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber} بواسطة ${currentUser.fullName}`,
             },
           ];
 
@@ -2520,7 +2643,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       undefined,
       branchId
     );
-    notify(`تم تحصيل المبلغ المتبقي (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
+    notify(`تم تحصيل المبلغ المتبقي عند الاستلام (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
     return entry;
   };
 
@@ -2553,13 +2676,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     const existingSend = accounting.find(
       (a) =>
-        (found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
-        (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
-        (a.referenceModule === 'parcels' &&
-          a.referenceId === found.id &&
-          a.voucherType === 'سند قبض' &&
-          !a.description.includes('عند التسليم') &&
-          !a.description.includes('المتبقي عند التسليم'))
+        a.id !== found.deliveryReceiptAccountingEntryId &&
+        a.voucherNumber !== found.deliveryReceiptVoucherNumber &&
+        a.receiptStage !== 'delivery' &&
+        ((found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
+          (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
+          (a.referenceModule === 'parcels' &&
+            a.referenceId === found.id &&
+            a.voucherType === 'سند قبض' &&
+            !a.description.includes('تحصيل المتبقي عند التسليم') &&
+            !a.description.includes('تحصيل المتبقي عند الاستلام')))
     );
     if (existingSend) {
       if (!found.receiptAccountingEntryId || !found.receiptVoucherNumber) {
@@ -2578,6 +2704,11 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     if (paidAtSend > 0 && found.paymentMethod !== 'آجل') {
       const res = await saveParcel(found, true, true);
       return res.receiptEntry || null;
+    }
+
+    if (mode === 'send') {
+      notify('لم يُقبض أي مبلغ عند الإرسال لهذا الطرد — يمكنك تحصيل المتبقي عند الاستلام من زر التسليم', 'warning');
+      return null;
     }
 
     if (dueReceive > 0) {
@@ -2857,12 +2988,6 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     let deliveryEntry: AccountingEntry | undefined;
     if (nextStatus === 'تم التسليم' && !found.deliveryReceiptAccountingEntryId) {
-      const paidAtSend =
-        typeof found.paidAtSendAmount === 'number'
-          ? found.paidAtSendAmount
-          : found.paymentType === 'مدفوع مسبقاً' && found.paymentMethod !== 'آجل'
-          ? found.shippingFee
-          : 0;
       const totalToCollect =
         typeof found.dueAtReceiveAmount === 'number'
           ? found.dueAtReceiveAmount
@@ -2870,7 +2995,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           ? found.shippingFee + found.codAmount
           : found.codAmount;
       if (totalToCollect > 0 && found.paymentMethod !== 'آجل') {
-        const voucherNumber = `RV-${Date.now().toString().slice(-6)}`;
+        const voucherNumber = found.deliveryReceiptVoucherNumber || `DRV-${Date.now().toString().slice(-6)}`;
         const entryId = generateId('ACC');
         deliveryEntry = {
           id: entryId,
@@ -2881,15 +3006,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           accountPartyType: 'عميل/مرسل',
           partyId: `receiver-${found.receiverPhone}`,
           partyName: found.receiverName,
-          description: `تحصيل المتبقي عند التسليم لبوليصة الطرد ${found.trackingNumber}${
-            paidAtSend > 0 ? ` [المدفوع مسبقاً عند الإرسال: ${paidAtSend}]` : ''
-          }`,
+          description: `تحصيل المتبقي عند التسليم — بوليصة طرد ${found.trackingNumber} — المبلغ المقبوض عند الاستلام فقط: ${totalToCollect} ${found.currency}`,
           debit: totalToCollect,
           credit: 0,
           currency: found.currency,
           exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
           referenceModule: 'parcels',
           referenceId: found.id,
+          receiptStage: 'delivery',
           createdBy: currentUser.fullName,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -3835,8 +3959,10 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         notify,
         isAuthenticated,
         loginWithCredentials,
+        loginWithBiometric,
         logoutUser,
         changeOwnPassword,
+        resetUserPasswordToInitial,
         setActiveBranchId,
         switchUser,
         saveUser,

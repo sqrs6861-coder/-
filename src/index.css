@@ -7,9 +7,12 @@
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
-  html {
+  html,
+  body {
     font-family: var(--font-sans);
     direction: rtl;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, .font-display {
@@ -26,7 +29,7 @@
   }
 }
 
-/* Official Bordered Table Styling */
+/* Official Bordered Table Styling + Mobile/iPad Adaptive Comfort */
 .erp-table {
   width: 100%;
   border-collapse: collapse;
@@ -48,6 +51,16 @@
   border: 1px solid #CBD5E1;
   color: #0F172A;
   vertical-align: middle;
+}
+
+@media (max-width: 767px) {
+  .erp-table {
+    font-size: 0.75rem;
+  }
+  .erp-table th,
+  .erp-table td {
+    padding: 0.45rem 0.5rem;
+  }
 }
 
 .erp-table tbody tr:nth-child(even) {

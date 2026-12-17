@@ -306,6 +306,7 @@ export interface AccountingEntry {
     | 'payrolls'
     | 'manual';
   referenceId?: string;
+  receiptStage?: 'boarding' | 'alighting' | 'send' | 'delivery';
   excludeFromExpenseSummary?: boolean;
   createdBy: string;
   createdAt: string;
@@ -558,6 +559,7 @@ export interface UserAccount {
   phone: string;
   pinCode: string;
   passwordHash?: string;
+  managedPasswordPreview?: string;
   mustChangePassword?: boolean;
   passwordUpdatedAt?: string;
   passwordChangedBy?: string;

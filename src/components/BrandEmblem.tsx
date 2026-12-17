@@ -9,16 +9,17 @@ export const SalimBrandEmblem: React.FC<BrandEmblemProps> = ({size = 48, variant
   const isInverse = variant === 'inverse';
   return (
     <div
-      style={{width: size, height: size}}
-      className={`shrink-0 rounded-xl bg-white overflow-hidden flex items-center justify-center p-1 border ${
+      className={`shrink-0 rounded-xl bg-white overflow-hidden inline-flex items-center justify-center p-0.5 border ${
         isInverse ? 'border-slate-300 shadow-sm' : 'border-red-200/80 shadow-sm'
       }`}
       aria-label="شعار سليم للنقل — لخدمات النقل"
     >
       <img
-        src="/salim-logo.png"
+        src="/salim-emblem.jpg"
         alt="شعار سليم لخدمات النقل"
-        className="w-full h-full object-contain"
+        width={size}
+        height={size}
+        className="object-contain rounded-lg block"
       />
     </div>
   );

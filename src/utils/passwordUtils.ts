@@ -92,6 +92,29 @@ export function sha256Hex(message: string): string {
 
 export const INITIAL_ONBOARDING_PASSWORD = '12345';
 
+export function getFirstNameCredential(fullName: string): string {
+  const cleaned = (fullName || '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  return cleaned.split(' ')[0] || cleaned;
+}
+
+export function normalizeArabicCredential(value: string): string {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+export function getInitialFirstNamePassword(
+  user: Pick<UserAccount, 'fullName' | 'username'>
+): string {
+  const first = getFirstNameCredential(user.fullName);
+  return first || user.username.trim() || 'salim';
+}
+
 export function hashUserPassword(userId: string, rawPassword: string): string {
   return sha256Hex(`salim-erp-v1:${userId}:${rawPassword.trim()}`);
 }
@@ -99,8 +122,21 @@ export function hashUserPassword(userId: string, rawPassword: string): string {
 export function verifyUserPassword(user: UserAccount, candidate: string): boolean {
   const clean = candidate.trim();
   if (!clean) return false;
+
   if (user.passwordHash) {
-    return hashUserPassword(user.id, clean) === user.passwordHash;
+    if (hashUserPassword(user.id, clean) === user.passwordHash) return true;
+    // Allow Arabic Alef normalization match when user is authenticating with initial first-name password
+    if (user.mustChangePassword) {
+      const initialPass = getInitialFirstNamePassword(user);
+      if (
+        normalizeArabicCredential(clean) === normalizeArabicCredential(initialPass) &&
+        hashUserPassword(user.id, initialPass) === user.passwordHash
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
+
   return Boolean(user.pinCode && user.pinCode === clean);
 }

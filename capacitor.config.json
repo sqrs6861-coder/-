@@ -1,0 +1,23 @@
+{
+  "appId": "com.salimtransport.erp",
+  "appName": "سليم للنقل",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ais-pre-xzn36q2e2evu5zs7izi5tc-891826515149.europe-west2.run.app/",
+    "cleartext": false,
+    "allowNavigation": [
+      "ais-pre-xzn36q2e2evu5zs7izi5tc-891826515149.europe-west2.run.app",
+      "*.run.app",
+      "*.firebaseapp.com",
+      "accounts.google.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "contentInset": "automatic"
+  }
+}

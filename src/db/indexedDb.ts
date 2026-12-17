@@ -37,10 +37,14 @@ import {
   SEED_VIOLATIONS,
 } from './seedData';
 import {normalizeExchangeRates} from '../utils/formatters';
-import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
+import {
+  getFirstNameCredential,
+  hashUserPassword,
+  INITIAL_ONBOARDING_PASSWORD,
+} from '../utils/passwordUtils';
 
 const DB_NAME = 'salim_transport_erp_v1';
-const DB_VERSION = 13;
+const DB_VERSION = 14;
 
 const STORES: Array<CollectionName | 'syncQueue'> = [
   'branches',
@@ -293,10 +297,50 @@ function openDB(): Promise<IDBDatabase> {
           };
         }
       }
+      // Non-destructive first-name login & initial password migration (v14)
+      if (event.oldVersion > 0 && event.oldVersion < 14 && req.transaction) {
+        if (db.objectStoreNames.contains('users')) {
+          const usersStore = req.transaction.objectStore('users');
+          const getUsersReq = usersStore.getAll();
+          getUsersReq.onsuccess = () => {
+            const existing = (getUsersReq.result as UserAccount[]) || [];
+            for (const u of existing) {
+              usersStore.put(normalizeUserFirstNameCredential(u));
+            }
+          };
+        }
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+function normalizeUserFirstNameCredential(u: UserAccount): UserAccount {
+  const firstNameLogin = getFirstNameCredential(u.fullName) || (u.username || '').trim();
+  const isLegacyOnboarding =
+    !u.passwordHash || u.passwordHash === hashUserPassword(u.id, INITIAL_ONBOARDING_PASSWORD);
+  const firstNameHash = firstNameLogin ? hashUserPassword(u.id, firstNameLogin) : u.passwordHash;
+  const isInitialFirstName =
+    Boolean(firstNameLogin) && (isLegacyOnboarding || u.passwordHash === firstNameHash);
+
+  if (u.mustChangePassword !== false && isInitialFirstName && firstNameLogin) {
+    return {
+      ...u,
+      username: firstNameLogin,
+      pinCode: '',
+      passwordHash: firstNameHash,
+      mustChangePassword: true,
+      managedPasswordPreview: firstNameLogin,
+    };
+  }
+
+  return {
+    ...u,
+    pinCode: '',
+    managedPasswordPreview:
+      u.managedPasswordPreview || (isInitialFirstName && firstNameLogin ? firstNameLogin : undefined),
+  };
 }
 
 async function getAllFromStore<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
@@ -473,6 +517,8 @@ async function readSnapshotFromDB(db: IDBDatabase): Promise<FullAppSnapshot> {
       }
     : SEED_SETTINGS;
 
+  const normalizedUsers = (users.length > 0 ? users : SEED_USERS).map(normalizeUserFirstNameCredential);
+
   return {
     branches,
     trips,
@@ -486,7 +532,7 @@ async function readSnapshotFromDB(db: IDBDatabase): Promise<FullAppSnapshot> {
     violations,
     bonuses,
     payrolls,
-    users: users.length > 0 ? users : SEED_USERS,
+    users: normalizedUsers,
     activityLogs,
     exchangeRates,
     settings,
@@ -658,7 +704,7 @@ async function parseSyncJsonResponse<T>(response: Response): Promise<{
     return {
       ok: false,
       serverUnavailable: true,
-      error: 'خادم المزامنة المحلي غير مفعّل على هذا الرابط — يُنصح بتفعيل المزامنة السحابية المجانية بحساب Google أو كود الدعوة',
+      error: 'خادم المزامنة المحلي غير متاح مؤقتاً على هذا المسار — تستمر المزامنة التلقائية عند توفر الاتصال أو عبر النسخ الاحتياطي السحابي',
     };
   }
   if (!response.ok) {
@@ -672,7 +718,7 @@ async function parseSyncJsonResponse<T>(response: Response): Promise<{
     return {
       ok: false,
       serverUnavailable: true,
-      error: 'الرابط يستضيف واجهة ثابتة بدون خادم مزامنة محلي — استخدم المزامنة السحابية المجانية عبر Google أو كود الدعوة',
+      error: 'الرابط يستضيف واجهة ثابتة بدون خادم مزامنة محلي — يعمل التطبيق محلياً وتتم المزامنة التلقائية مع السحابة عند الربط',
     };
   }
   try {
@@ -1030,7 +1076,11 @@ export async function applyRemoteCollectionsToDB(
     for (const col of changedStores) {
       const items = nextCollections[col];
       if (items) {
-        await clearAndSeedStore(db, col, items);
+        const finalItems =
+          col === 'users'
+            ? (items as UserAccount[]).map(normalizeUserFirstNameCredential)
+            : items;
+        await clearAndSeedStore(db, col, finalItems);
       }
     }
 
@@ -1272,13 +1322,14 @@ export async function restoreFullSnapshot(snapshot: Partial<FullAppSnapshot>): P
     if (Array.isArray(snapshot.payrolls)) await clearAndSeedStore(db, 'payrolls', snapshot.payrolls);
     if (Array.isArray(snapshot.users)) {
       const sanitizedUsers: UserAccount[] = snapshot.users.map((u) => {
-        const rawPass = typeof u.pinCode === 'string' && u.pinCode.trim() ? u.pinCode.trim() : INITIAL_ONBOARDING_PASSWORD;
-        return {
+        const firstNameLogin = getFirstNameCredential(u.fullName) || (u.username || '').trim() || INITIAL_ONBOARDING_PASSWORD;
+        const rawPass = typeof u.pinCode === 'string' && u.pinCode.trim() ? u.pinCode.trim() : firstNameLogin;
+        return normalizeUserFirstNameCredential({
           ...u,
           pinCode: '',
           passwordHash: u.passwordHash || hashUserPassword(u.id, rawPass),
           mustChangePassword: typeof u.mustChangePassword === 'boolean' ? u.mustChangePassword : !u.passwordHash,
-        };
+        });
       });
       await clearAndSeedStore(db, 'users', sanitizedUsers);
     }
@@ -1392,17 +1443,21 @@ export async function rebuildOrgDirectoryDB(): Promise<FullAppSnapshot> {
       const prev = userMap.get(seedUser.id);
       userMap.set(
         seedUser.id,
-        prev
-          ? {
-              ...seedUser,
-              pinCode: '',
-              passwordHash: prev.passwordHash || seedUser.passwordHash,
-              mustChangePassword:
-                typeof prev.mustChangePassword === 'boolean' ? prev.mustChangePassword : seedUser.mustChangePassword,
-              isActive: typeof prev.isActive === 'boolean' ? prev.isActive : seedUser.isActive,
-              lastLoginAt: prev.lastLoginAt || seedUser.lastLoginAt,
-            }
-          : seedUser
+        normalizeUserFirstNameCredential(
+          prev
+            ? {
+                ...seedUser,
+                phone: prev.phone || seedUser.phone,
+                pinCode: '',
+                passwordHash: prev.passwordHash || seedUser.passwordHash,
+                mustChangePassword:
+                  typeof prev.mustChangePassword === 'boolean' ? prev.mustChangePassword : seedUser.mustChangePassword,
+                managedPasswordPreview: prev.managedPasswordPreview || seedUser.managedPasswordPreview,
+                isActive: typeof prev.isActive === 'boolean' ? prev.isActive : seedUser.isActive,
+                lastLoginAt: prev.lastLoginAt || seedUser.lastLoginAt,
+              }
+            : seedUser
+        )
       );
     }
 

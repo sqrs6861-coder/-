@@ -85,8 +85,8 @@ export function computeUserAlerts(input: ComputeUserAlertsInput): UserAlertItem[
       id: `user-default-pw-${currentUser.id}`,
       severity: 'critical',
       category: 'أمان الحساب',
-      title: 'حسابك يستخدم كلمة المرور الافتراضية',
-      description: 'يرجى تغيير كلمة المرور (12345) فوراً لحماية صلاحياتك وسجلاتك التشغيلية.',
+      title: 'حسابك يستخدم كلمة المرور الأولية',
+      description: `يرجى استبدال كلمة المرور الأولية (${currentUser.username}) بكلمة مرور شخصية جديدة فوراً لحماية صلاحياتك.`,
       targetTab: hasPerm('manage_settings') ? 'sync' : 'search',
       actionType: 'change_password',
     });
