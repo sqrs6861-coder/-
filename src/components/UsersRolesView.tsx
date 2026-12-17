@@ -1,11 +1,16 @@
 import React, {useMemo, useState} from 'react';
 import {
+  Activity,
   Building2,
+  Check,
+  Copy,
   Edit3,
   FileSpreadsheet,
+  FileText,
   KeyRound,
   Plus,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
@@ -24,7 +29,7 @@ import {
   resolveBranchByInput,
   type ExcelColumnDef,
 } from '../utils/excelImporter';
-import {exportTableToCsvRTL, exportTableToExcelRTL} from '../utils/exporters';
+import {exportReportToWordRTL, exportTableToCsvRTL, exportTableToExcelRTL} from '../utils/exporters';
 import {formatDateTimeAr, generateId, normalizeDigits, normalizePhoneForLogin, todayISO} from '../utils/formatters';
 import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
 import {ExcelImportModal} from './ExcelImportModal';
@@ -77,6 +82,7 @@ export const UsersRolesView: React.FC = () => {
   const {
     users,
     branches,
+    activityLogs,
     currentUser,
     hasPermission,
     saveUser,
@@ -86,11 +92,24 @@ export const UsersRolesView: React.FC = () => {
   } = useErp();
 
   const canManageUsers = hasPermission('manage_users');
+  const isOwnerAdmin = currentUser.role === 'hq_admin';
   const [modalOpen, setModalOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [branchFilter, setBranchFilter] = useState<string>('ALL_FILTER');
   const [searchTerm, setSearchTerm] = useState('');
+  const [assignedPasswordNotice, setAssignedPasswordNotice] = useState<{
+    fullName: string;
+    phone: string;
+    temporaryPassword: string;
+  } | null>(null);
+  const [copiedNoticePw, setCopiedNoticePw] = useState(false);
+
+  // Owner-only audit log filters
+  const [logUserFilter, setLogUserFilter] = useState<string>('ALL');
+  const [logModuleFilter, setLogModuleFilter] = useState<string>('ALL');
+  const [logBranchFilter, setLogBranchFilter] = useState<string>('ALL');
+  const [logSearch, setLogSearch] = useState('');
 
   const [form, setForm] = useState({
     username: '',
@@ -182,50 +201,152 @@ export const UsersRolesView: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.fullName.trim() || !form.username.trim()) {
-      notify('يرجى إدخال الاسم الكامل واسم الدخول', 'warning');
+    if (!form.fullName.trim() || !form.phone.trim()) {
+      notify('يرجى إدخال الاسم الكامل ورقم الجوال المعتمد للدخول', 'warning');
       return;
     }
-    if (!editingId && !form.password.trim()) {
+    const cleanPassword = form.password.trim();
+    if (!editingId && !cleanPassword) {
       notify('يرجى إدخال كلمة المرور الأولية للحساب الجديد', 'warning');
       return;
     }
     const existing = editingId ? users.find((u) => u.id === editingId) : undefined;
+    const resolvedUsername =
+      form.username.trim() ||
+      existing?.username ||
+      `u_${normalizePhoneForLogin(form.phone) || Date.now().toString().slice(-6)}`;
+    const nowIso = new Date().toISOString();
     const record: UserAccount = {
       id: existing?.id || generateId('USR'),
       staffId: existing?.staffId,
-      username: form.username.trim(),
+      username: resolvedUsername,
       employeeCode: form.employeeCode.trim() || existing?.employeeCode,
       fullName: form.fullName.trim(),
       jobTitle: form.jobTitle.trim() || ROLE_LABELS[form.role],
       department: form.department.trim() || existing?.department,
       responsibilities: form.responsibilities.trim() || existing?.responsibilities,
       phone: form.phone.trim(),
-      pinCode: form.password.trim(),
+      pinCode: cleanPassword,
       passwordHash: existing?.passwordHash,
-      mustChangePassword: existing?.mustChangePassword,
+      mustChangePassword: cleanPassword
+        ? true
+        : existing?.mustChangePassword,
+      passwordUpdatedAt: cleanPassword ? nowIso : existing?.passwordUpdatedAt,
+      passwordChangedBy: cleanPassword ? currentUser.fullName : existing?.passwordChangedBy,
+      passwordLength: cleanPassword ? cleanPassword.length : existing?.passwordLength,
       role: form.role,
       assignedBranchId: form.assignedBranchId,
       permissions: form.permissions,
       isActive: form.isActive,
       lastLoginAt: existing?.lastLoginAt,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     await saveUser(record);
     setModalOpen(false);
+    if (cleanPassword) {
+      setCopiedNoticePw(false);
+      setAssignedPasswordNotice({
+        fullName: record.fullName,
+        phone: record.phone,
+        temporaryPassword: cleanPassword,
+      });
+    }
   };
 
   const handleResetPasswordToDefault = async (u: UserAccount) => {
+    const nowIso = new Date().toISOString();
     await saveUser(
       {
         ...u,
         pinCode: INITIAL_ONBOARDING_PASSWORD,
         passwordHash: hashUserPassword(u.id, INITIAL_ONBOARDING_PASSWORD),
         mustChangePassword: true,
+        passwordUpdatedAt: nowIso,
+        passwordChangedBy: currentUser.fullName,
+        passwordLength: INITIAL_ONBOARDING_PASSWORD.length,
       },
       true
     );
-    notify(`تمت إعادة تعيين كلمة مرور (${u.fullName}) إلى 12345 بنجاح`);
+    setCopiedNoticePw(false);
+    setAssignedPasswordNotice({
+      fullName: u.fullName,
+      phone: u.phone,
+      temporaryPassword: INITIAL_ONBOARDING_PASSWORD,
+    });
+    notify(`تمت إعادة تعيين كلمة مرور (${u.fullName}) وسيُطلب تغييرها عند أول دخول`);
+  };
+
+  const auditModules = useMemo(() => {
+    const set = new Set<string>();
+    activityLogs.forEach((l) => {
+      if (l.module) set.add(l.module);
+    });
+    return Array.from(set);
+  }, [activityLogs]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = normalizeDigits(logSearch.trim()).toLowerCase();
+    return activityLogs.filter((log) => {
+      if (logUserFilter !== 'ALL' && log.userId !== logUserFilter) return false;
+      if (logModuleFilter !== 'ALL' && log.module !== logModuleFilter) return false;
+      if (logBranchFilter !== 'ALL' && log.branchId !== logBranchFilter) return false;
+      if (!q) return true;
+      return (
+        log.userName.toLowerCase().includes(q) ||
+        log.actionType.toLowerCase().includes(q) ||
+        log.module.toLowerCase().includes(q) ||
+        (log.recordId || '').toLowerCase().includes(q) ||
+        log.summary.toLowerCase().includes(q) ||
+        (log.userPhone || '').includes(q)
+      );
+    });
+  }, [activityLogs, logUserFilter, logModuleFilter, logBranchFilter, logSearch]);
+
+  const handleExportAuditExcel = async () => {
+    await exportTableToExcelRTL(
+      `سجل-رقابة-المالك-حركات-المستخدمين-${todayISO()}.xlsx`,
+      'سجل الرقابة والتدقيق',
+      ['التاريخ والوقت', 'الموظف', 'رقم الجوال', 'الفرع', 'القسم', 'الإجراء', 'المرجع', 'التفاصيل'],
+      filteredAuditLogs.map((l) => [
+        formatDateTimeAr(l.createdAt),
+        l.userName,
+        l.userPhone || '—',
+        l.branchId === 'ALL'
+          ? 'الإدارة العامة'
+          : branches.find((b) => b.id === l.branchId)?.name || l.branchId,
+        l.module,
+        l.actionType,
+        l.recordId || '—',
+        l.summary,
+      ]),
+      {
+        totalRows: [
+          ['الإجمالي', `${filteredAuditLogs.length} حركة مسجلة`, '', '', '', '', '', ''],
+        ],
+      }
+    );
+    notify('تم تصدير سجل رقابة المالك إلى Excel');
+  };
+
+  const handleExportAuditWord = async () => {
+    await exportReportToWordRTL(
+      `تقرير-رقابة-المالك-${todayISO()}.docx`,
+      'تقرير رقابة مالك النظام لجميع حركات وتعديلات المستخدمين',
+      `عدد الحركات المطابقة: ${filteredAuditLogs.length}`,
+      ['الوقت', 'المستخدم', 'الفرع', 'القسم', 'العملية', 'التفاصيل'],
+      filteredAuditLogs.slice(0, 250).map((l) => [
+        formatDateTimeAr(l.createdAt),
+        `${l.userName}${l.userPhone ? ` (${l.userPhone})` : ''}`,
+        l.branchId === 'ALL'
+          ? 'الإدارة العامة'
+          : branches.find((b) => b.id === l.branchId)?.name || l.branchId,
+        l.module,
+        l.actionType,
+        l.summary,
+      ]),
+      [`إجمالي السجلات: ${filteredAuditLogs.length}`]
+    );
+    notify('تم تصدير تقرير الرقابة إلى Word');
   };
 
   const handleToggleActive = async (u: UserAccount) => {
@@ -488,12 +609,12 @@ export const UsersRolesView: React.FC = () => {
                       <td className="text-xs">
                         <div className="inline-flex items-center gap-1 font-mono-num text-slate-700">
                           <KeyRound className="w-3 h-3 shrink-0" />
-                          <span>•••••</span>
+                          <span>{'•'.repeat(Math.min(12, Math.max(5, u.passwordLength || 5)))}</span>
                         </div>
                         <div className="mt-0.5">
                           {u.mustChangePassword ? (
                             <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                              افتراضية (12345)
+                              افتراضية / مؤقتة — يلزم التغيير عند الدخول
                             </span>
                           ) : (
                             <span className="text-[10px] font-semibold text-[#1D4ED8] bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
@@ -501,6 +622,12 @@ export const UsersRolesView: React.FC = () => {
                             </span>
                           )}
                         </div>
+                        {u.passwordUpdatedAt && (
+                          <div className="text-[10px] text-slate-500 mt-0.5">
+                            تحديث: <span className="font-mono-num">{formatDateTimeAr(u.passwordUpdatedAt)}</span>
+                            {u.passwordChangedBy ? ` · بواسطة ${u.passwordChangedBy}` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="font-mono-num text-xs">
                         {u.lastLoginAt ? formatDateTimeAr(u.lastLoginAt) : '—'}
@@ -604,12 +731,12 @@ export const UsersRolesView: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">اسم الدخول (Username) *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">اسم الدخول المختصر (اختياري)</label>
                   <input
                     type="text"
-                    required
                     value={form.username}
                     onChange={(e) => setForm({...form, username: e.target.value})}
+                    placeholder="يُنشأ تلقائياً من الجوال إذا تُرك فارغاً"
                     className="w-full h-9 rounded border border-slate-300 px-2.5 font-mono-num"
                   />
                 </div>
@@ -625,10 +752,11 @@ export const UsersRolesView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    رقم الجوال (للدخول المباشر بدون بريد)
+                    رقم الجوال للدخول المباشر *
                   </label>
                   <input
-                    type="text"
+                    type="tel"
+                    required
                     value={form.phone}
                     onChange={(e) => setForm({...form, phone: e.target.value})}
                     placeholder="مثال: 777410001"
@@ -823,6 +951,213 @@ export const UsersRolesView: React.FC = () => {
           notify(`تم استيراد ${records.length} حساب موظف بنجاح من ملف Excel`);
         }}
       />
+
+      {/* Owner-Only Comprehensive Audit Log of All User Actions */}
+      {isOwnerAdmin && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="w-5 h-5 text-[#0F2744] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="font-display font-bold text-base text-[#0F2744]">
+                  سجل رقابة المالك لجميع حركات وتعديلات المستخدمين ({filteredAuditLogs.length})
+                </h2>
+                <p className="text-xs text-slate-600">
+                  يسجل النظام تلقائياً كل عملية دخول، خروج، تغيير كلمة مرور، إضافة، تعديل، أو حذف من أي مستخدم عبر الفروع مع التوقيت الفعلي.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportAuditExcel()}
+                className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                <span>تصدير Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleExportAuditWord()}
+                className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <FileText className="w-3.5 h-3.5 text-[#0F2744]" />
+                <span>تصدير Word</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="p-3.5 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs bg-white">
+            <input
+              type="text"
+              value={logSearch}
+              onChange={(e) => setLogSearch(e.target.value)}
+              placeholder="بحث في الحركات، الموظف، العملية، أو التفاصيل..."
+              className="h-9 rounded border border-slate-300 px-2.5"
+            />
+            <select
+              value={logUserFilter}
+              onChange={(e) => setLogUserFilter(e.target.value)}
+              className="h-9 rounded border border-slate-300 bg-slate-50 px-2.5 font-semibold"
+            >
+              <option value="ALL">كل المستخدمين</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.fullName} ({u.phone || u.username})
+                </option>
+              ))}
+            </select>
+            <select
+              value={logBranchFilter}
+              onChange={(e) => setLogBranchFilter(e.target.value)}
+              className="h-9 rounded border border-slate-300 bg-slate-50 px-2.5 font-semibold"
+            >
+              <option value="ALL">كل الفروع</option>
+              {branches.map((br) => (
+                <option key={br.id} value={br.id}>
+                  {br.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={logModuleFilter}
+              onChange={(e) => setLogModuleFilter(e.target.value)}
+              className="h-9 rounded border border-slate-300 bg-slate-50 px-2.5 font-semibold"
+            >
+              <option value="ALL">كل الأقسام ({auditModules.length})</option>
+              {auditModules.map((mod) => (
+                <option key={mod} value={mod}>
+                  {mod}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="overflow-x-auto max-h-96 overflow-y-auto">
+            <table className="erp-table">
+              <thead>
+                <tr>
+                  <th>التاريخ والوقت</th>
+                  <th>الموظف / الجوال</th>
+                  <th>الفرع</th>
+                  <th>القسم</th>
+                  <th>الإجراء المنفذ</th>
+                  <th>التفاصيل والمرجع</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAuditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="text-center py-8 text-slate-500">
+                      لا توجد حركات مسجلة ضمن نطاق التصفية الحالي.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAuditLogs.slice(0, 200).map((log) => (
+                    <tr key={log.id}>
+                      <td className="font-mono-num text-xs whitespace-nowrap">
+                        {formatDateTimeAr(log.createdAt)}
+                      </td>
+                      <td className="text-xs">
+                        <div className="font-bold text-[#0F2744]">{log.userName}</div>
+                        <div className="font-mono-num text-[11px] text-slate-500">
+                          {log.userPhone || '—'}
+                        </div>
+                      </td>
+                      <td className="text-xs">
+                        {log.branchId === 'ALL'
+                          ? 'الإدارة العامة'
+                          : branches.find((b) => b.id === log.branchId)?.name || log.branchId}
+                      </td>
+                      <td>
+                        <StatusTag label={log.module} tone="navy" />
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8]">
+                          <Activity className="w-3 h-3 shrink-0" />
+                          <span>{log.actionType}</span>
+                        </span>
+                      </td>
+                      <td className="text-xs text-slate-700 max-w-md">
+                        <div>{log.summary}</div>
+                        {log.recordId && (
+                          <div className="font-mono-num text-[10px] text-slate-500 mt-0.5">
+                            المرجع: {log.recordId}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* One-Time Temporary Password Confirmation Modal (Never stored in plaintext in DB) */}
+      {assignedPasswordNotice && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-300 rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#1D4ED8]" />
+                <h3 className="font-display font-bold text-base text-[#0F2744]">
+                  كلمة المرور المؤقتة لتسليم الموظف
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignedPasswordNotice(null)}
+                className="p-1 rounded hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-slate-700">
+              <p>
+                تم حفظ وتشفير كلمة المرور لحساب <strong>{assignedPasswordNotice.fullName}</strong> (جوال:{' '}
+                <span className="font-mono-num font-bold text-[#0F2744]">{assignedPasswordNotice.phone || '—'}</span>).
+              </p>
+              <div className="bg-slate-50 border border-slate-300 rounded-lg p-3 text-center space-y-1">
+                <div className="text-[11px] text-slate-500">كلمة المرور المؤقتة (تظهر لمرة واحدة الآن فقط):</div>
+                <div className="font-mono-num font-bold text-xl text-[#0F2744] tracking-widest select-all">
+                  {assignedPasswordNotice.temporaryPassword}
+                </div>
+              </div>
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+                سيُطلب من الموظف تغيير هذه الكلمة إجبارياً فور تسجيل دخوله الأول لضمان أمان حسابه.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(
+                      `بيانات الدخول — سليم للنقل\nالجوال: ${assignedPasswordNotice.phone}\nكلمة المرور المؤقتة: ${assignedPasswordNotice.temporaryPassword}`
+                    );
+                    setCopiedNoticePw(true);
+                  } catch {
+                    setCopiedNoticePw(false);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-md border border-[#1D4ED8] bg-blue-50 text-[#0F2744] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                {copiedNoticePw ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedNoticePw ? 'تم النسخ' : 'نسخ بيانات الدخول'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAssignedPasswordNotice(null)}
+                className="px-4 py-2 rounded-md bg-[#0F2744] text-white text-xs font-semibold"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

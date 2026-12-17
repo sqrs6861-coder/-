@@ -203,6 +203,18 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
   const [confirmPwInput, setConfirmPwInput] = useState('');
   const [pwError, setPwError] = useState('');
 
+  const isMandatoryPwChange = Boolean(currentUser.mustChangePassword);
+  const effectiveChangePwModalOpen = changePwModalOpen || isMandatoryPwChange;
+
+  useEffect(() => {
+    if (currentUser.mustChangePassword) {
+      setCurrentPwInput('12345');
+      setNewPwInput('');
+      setConfirmPwInput('');
+      setPwError('');
+    }
+  }, [currentUser.id, currentUser.mustChangePassword]);
+
   const visibleNavItems = NAV_ITEMS.filter(
     (item) =>
       hasPermission(item.requiredPerm) ||
@@ -410,8 +422,8 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 pb-16 lg:pb-0">
-        {/* Top Bar (Single Row) */}
-        <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-3 sm:px-6 flex items-center justify-between gap-3">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-30 min-h-14 bg-white border-b border-slate-200 px-2.5 sm:px-6 py-1.5 sm:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="lg:hidden shrink-0">
               <SalimBrandEmblem size={32} variant="inverse" />
@@ -681,7 +693,7 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
         )}
 
         {/* Main Viewport */}
-        <main className="flex-1 p-3 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-2.5 sm:p-4 md:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
 
       {/* Android / Mobile Fixed Bottom Tab Bar */}
@@ -786,28 +798,38 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
         </div>
       )}
 
-      {/* Change Password Modal */}
-      {changePwModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+      {/* Change Password Modal (Mandatory on first login) */}
+      {effectiveChangePwModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={(e) => void handleChangePasswordSubmit(e)}
-            className="bg-white border border-slate-300 rounded-lg max-w-md w-full p-5 space-y-4"
+            className="bg-white border border-slate-300 rounded-xl max-w-md w-full p-4 sm:p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[#0F2744]" />
                 <h3 className="font-display font-bold text-base text-[#0F2744]">
-                  تغيير كلمة المرور — {currentUser.fullName}
+                  {isMandatoryPwChange
+                    ? `تغيير كلمة المرور الإلزامي — ${currentUser.fullName}`
+                    : `تغيير كلمة المرور — ${currentUser.fullName}`}
                 </h3>
               </div>
-              <button
-                type="button"
-                onClick={() => setChangePwModalOpen(false)}
-                className="p-1 rounded hover:bg-slate-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              {!isMandatoryPwChange && (
+                <button
+                  type="button"
+                  onClick={() => setChangePwModalOpen(false)}
+                  className="p-1 rounded hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
+
+            {isMandatoryPwChange && (
+              <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 text-xs text-amber-950 leading-relaxed font-semibold">
+                تنبيه أمني (الدخول لأول مرة): لحماية حسابك وتوثيق عملياتك، يلزم استبدال كلمة المرور الأولية بكلمة مرور شخصية جديدة قبل متابعة استخدام النظام.
+              </div>
+            )}
 
             {pwError && (
               <div className="bg-red-50 border border-red-300 rounded p-2.5 text-xs font-semibold text-red-800">
@@ -853,19 +875,29 @@ export const LayoutShell: React.FC<{children: React.ReactNode}> = ({children}) =
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => setChangePwModalOpen(false)}
-                className="px-4 py-2 rounded-md border border-slate-300 text-xs font-semibold"
-              >
-                إلغاء
-              </button>
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-slate-200">
+              {isMandatoryPwChange ? (
+                <button
+                  type="button"
+                  onClick={logoutUser}
+                  className="px-3 py-2 rounded-md border border-red-200 bg-red-50 text-red-800 text-xs font-semibold"
+                >
+                  تسجيل الخروج
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setChangePwModalOpen(false)}
+                  className="px-4 py-2 rounded-md border border-slate-300 text-xs font-semibold"
+                >
+                  إلغاء
+                </button>
+              )}
               <button
                 type="submit"
-                className="px-4 py-2 rounded-md bg-[#0F2744] text-white text-xs font-semibold"
+                className="px-4 py-2 rounded-md bg-[#0F2744] hover:bg-[#16365D] text-white text-xs font-semibold"
               >
-                حفظ كلمة المرور الجديدة
+                حفظ كلمة المرور الجديدة وتفعيل الحساب
               </button>
             </div>
           </form>

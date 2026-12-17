@@ -123,16 +123,16 @@ export function buildBranchDailyClosing(
       });
     }
 
-    // Remaining ticket payments collected upon alighting confirmation at this receiving branch on this date
+    // Remaining ticket payments collected upon alighting confirmation or voucher collection at this branch on this date
     const alightingCollectedBookings = bookings.filter(
       (b) =>
         b.currency === cur &&
         b.status !== 'ملغي' &&
         b.alightingConfirmed &&
-        b.alightingConfirmedAt?.slice(0, 10) === date &&
+        (b.remainingCollectedAt || b.alightingConfirmedAt)?.slice(0, 10) === date &&
         (b.alightingBranchId || b.destinationBranchId) === branch.id &&
         (b.remainingAmount || 0) > 0 &&
-        b.paymentMethod !== 'آجل'
+        (b.paymentMethod !== 'آجل' || Boolean(b.remainingCollectedAt))
     );
     for (const ab of alightingCollectedBookings) {
       const rem = ab.remainingAmount || 0;

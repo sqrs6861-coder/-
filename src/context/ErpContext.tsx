@@ -45,6 +45,7 @@ import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD, verifyUserPassword} from 
 import type {
   AccountingEntry,
   ActiveTab,
+  ActivityLogEntry,
   AppSettings,
   BonusRecord,
   Branch,
@@ -140,6 +141,7 @@ interface ErpContextValue {
   bonuses: BonusRecord[];
   payrolls: PayrollSheet[];
   users: UserAccount[];
+  activityLogs: ActivityLogEntry[];
   currentUser: UserAccount;
   hasPermission: (perm: PermissionKey) => boolean;
   exchangeRates: ExchangeRates;
@@ -187,7 +189,14 @@ interface ErpContextValue {
     createReceiptVoucher?: boolean,
     silent?: boolean
   ) => Promise<{booking: TicketBooking; receiptEntry?: AccountingEntry}>;
-  ensureBookingReceiptVoucher: (bookingId: string) => Promise<AccountingEntry | null>;
+  ensureBookingReceiptVoucher: (
+    bookingId: string,
+    mode?: 'auto' | 'initial' | 'remaining'
+  ) => Promise<AccountingEntry | null>;
+  collectBookingRemainingVoucher: (
+    bookingId: string,
+    confirmingBranchId?: string
+  ) => Promise<AccountingEntry | null>;
   assignGeneralBookingToTrip: (bookingId: string, tripId: string, seatNumber?: number) => Promise<void>;
   confirmPassengerArrival: (bookingId: string, confirmingBranchId?: string) => Promise<AccountingEntry | undefined>;
   applyBookingDiscount: (
@@ -204,7 +213,14 @@ interface ErpContextValue {
     createReceiptVoucher?: boolean,
     silent?: boolean
   ) => Promise<{parcel: Parcel; receiptEntry?: AccountingEntry}>;
-  ensureParcelReceiptVoucher: (parcelId: string) => Promise<AccountingEntry | null>;
+  ensureParcelReceiptVoucher: (
+    parcelId: string,
+    mode?: 'auto' | 'send' | 'delivery'
+  ) => Promise<AccountingEntry | null>;
+  collectParcelRemainingVoucher: (
+    parcelId: string,
+    collectingBranchId?: string
+  ) => Promise<AccountingEntry | null>;
   applyParcelDiscount: (
     parcelId: string,
     discountAmount: number,
@@ -305,6 +321,61 @@ interface ErpContextValue {
 
 const ErpContext = createContext<ErpContextValue | null>(null);
 
+const SESSION_STORAGE_KEY = 'salim_erp_session_v1';
+const VALID_ACTIVE_TABS: ReadonlySet<ActiveTab> = new Set([
+  'dashboard',
+  'daily_report',
+  'reports',
+  'search',
+  'trips',
+  'parcels',
+  'custody',
+  'settlements',
+  'accounting',
+  'hr_contracts',
+  'violations',
+  'branches',
+  'users',
+  'sync',
+]);
+
+interface PersistedErpSession {
+  userId: string;
+  activeTab?: ActiveTab;
+}
+
+function readPersistedSession(): PersistedErpSession | null {
+  try {
+    const raw =
+      (typeof localStorage !== 'undefined' && localStorage.getItem(SESSION_STORAGE_KEY)) ||
+      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(SESSION_STORAGE_KEY)) ||
+      '';
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedErpSession>;
+    if (typeof parsed.userId !== 'string' || !parsed.userId.trim()) return null;
+    const activeTab =
+      parsed.activeTab && VALID_ACTIVE_TABS.has(parsed.activeTab) ? parsed.activeTab : undefined;
+    return {userId: parsed.userId, activeTab};
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSession(session: PersistedErpSession | null): void {
+  try {
+    if (!session) {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(SESSION_STORAGE_KEY);
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    const serialized = JSON.stringify({userId: session.userId, activeTab: session.activeTab});
+    if (typeof localStorage !== 'undefined') localStorage.setItem(SESSION_STORAGE_KEY, serialized);
+    if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage restriction errors
+  }
+}
+
 export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) => {
   const isOnline = useOnlineStatus();
   const [loading, setLoading] = useState(true);
@@ -325,6 +396,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const [bonuses, setBonuses] = useState<BonusRecord[]>([]);
   const [payrolls, setPayrolls] = useState<PayrollSheet[]>([]);
   const [users, setUsers] = useState<UserAccount[]>(SEED_USERS);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [exchangeRates, setExchangeRates] = useState<ExchangeRates>(() =>
     normalizeExchangeRates({
       YER: 1,
@@ -362,6 +434,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   const initialSyncDoneRef = useRef(false);
   const localServerUnavailableRef = useRef(false);
   const knownCloudKeysRef = useRef<Set<string>>(new Set());
+  const syncNowRef = useRef<((options?: {silent?: boolean; forceFull?: boolean}) => Promise<void>) | null>(null);
 
   const [cloudAuthReady, setCloudAuthReady] = useState(false);
   const [cloudFirebaseUser, setCloudFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -393,6 +466,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     setBonuses(snap.bonuses || []);
     setPayrolls(snap.payrolls || []);
     setUsers(snap.users);
+    setActivityLogs(snap.activityLogs || []);
     setExchangeRates(snap.exchangeRates);
     setSettings(snap.settings);
     setSyncQueue(snap.syncQueue);
@@ -413,6 +487,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     setBonuses(snap.bonuses || []);
     setPayrolls(snap.payrolls || []);
     setUsers(snap.users);
+    setActivityLogs(snap.activityLogs || []);
     setExchangeRates(snap.exchangeRates);
     setSyncQueue(snap.syncQueue);
     setSettings((prev) => ({
@@ -446,14 +521,42 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     [currentUser]
   );
 
+  const pickDefaultTabForUser = useCallback((target: UserAccount): ActiveTab => {
+    if (target.permissions.includes('view_dashboard')) return 'dashboard';
+    if (target.permissions.includes('manage_trips')) return 'trips';
+    if (target.permissions.includes('manage_parcels')) return 'parcels';
+    if (target.permissions.includes('view_daily_report') || target.permissions.includes('view_reports')) {
+      return 'reports';
+    }
+    return 'search';
+  }, []);
+
   useEffect(() => {
     let active = true;
     initializeAndLoadSnapshot()
       .then((snap) => {
-        if (active) {
-          applySnapshot(snap);
-          setLoading(false);
+        if (!active) return;
+        applySnapshot(snap);
+        const savedSession = readPersistedSession();
+        if (savedSession) {
+          const restoredUser = snap.users.find((u) => u.id === savedSession.userId && u.isActive);
+          if (restoredUser) {
+            setSettings((prev) => ({
+              ...prev,
+              activeUserId: restoredUser.id,
+              operatorName: restoredUser.fullName,
+              activeBranchId:
+                restoredUser.assignedBranchId === 'ALL'
+                  ? prev.activeBranchId || 'ALL'
+                  : restoredUser.assignedBranchId,
+            }));
+            setIsAuthenticated(true);
+            setActiveTab(savedSession.activeTab || pickDefaultTabForUser(restoredUser));
+          } else {
+            writePersistedSession(null);
+          }
         }
+        setLoading(false);
       })
       .catch(() => {
         if (active) {
@@ -464,7 +567,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return () => {
       active = false;
     };
-  }, [applySnapshot, notify]);
+  }, [applySnapshot, notify, pickDefaultTabForUser]);
 
   const refreshCloudRoster = useCallback(async () => {
     if (!cloudWorkspace || !cloudMember) return;
@@ -1048,6 +1151,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     [syncQueue, settings, cloudFirebaseUser, cloudWorkspace, notify, applyRemoteSnapshotPreservingSession]
   );
 
+  useEffect(() => {
+    syncNowRef.current = syncNow;
+  }, [syncNow]);
+
+  useEffect(() => {
+    if (!loading && isAuthenticated && currentUser?.id) {
+      writePersistedSession({userId: currentUser.id, activeTab});
+    }
+  }, [loading, isAuthenticated, currentUser?.id, activeTab]);
+
   // Fast outbox push when user saves/edits offline or online changes
   useEffect(() => {
     if (isOnline && syncQueue.length > 0 && !loading) {
@@ -1099,6 +1212,41 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     }
   }, []);
 
+  const recordUserActivity = useCallback(
+    async (
+      actionType: string,
+      module: string,
+      recordId: string | undefined,
+      summary: string,
+      actor?: UserAccount,
+      branchOverride?: string
+    ) => {
+      const who = actor || currentUser;
+      if (!who) return;
+      const nowIso = new Date().toISOString();
+      const entry: ActivityLogEntry = {
+        id: generateId('LOG'),
+        userId: who.id,
+        userName: who.fullName,
+        userPhone: who.phone || who.username || '',
+        userRole: who.role,
+        branchId:
+          branchOverride ||
+          (settings.activeBranchId !== 'ALL' ? settings.activeBranchId : who.assignedBranchId) ||
+          'ALL',
+        actionType,
+        module,
+        recordId,
+        summary,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setActivityLogs((prev) => [entry, ...prev].slice(0, 1500));
+      enqueueResult(await upsertRecordWithOutbox('activityLogs', entry));
+    },
+    [currentUser, settings.activeBranchId, enqueueResult]
+  );
+
   const setActiveBranchId = async (branchId: string) => {
     if (currentUser.assignedBranchId !== 'ALL' && branchId !== currentUser.assignedBranchId) {
       notify('حسابك مقيد بنطاق الفرع المعين له فقط', 'warning');
@@ -1108,16 +1256,6 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     setSettings(next);
     await saveSettingsDB(next);
   };
-
-  const pickDefaultTabForUser = useCallback((target: UserAccount): ActiveTab => {
-    if (target.permissions.includes('view_dashboard')) return 'dashboard';
-    if (target.permissions.includes('manage_trips')) return 'trips';
-    if (target.permissions.includes('manage_parcels')) return 'parcels';
-    if (target.permissions.includes('view_daily_report') || target.permissions.includes('view_reports')) {
-      return 'reports';
-    }
-    return 'search';
-  }, []);
 
   const applyAuthenticatedUser = useCallback(
     async (target: UserAccount, showWelcome = true) => {
@@ -1135,14 +1273,25 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       setSettings(nextSettings);
       await saveSettingsDB(nextSettings);
 
+      const defaultTab = pickDefaultTabForUser(target);
       setIsAuthenticated(true);
-      setActiveTab(pickDefaultTabForUser(target));
+      setActiveTab(defaultTab);
+      writePersistedSession({userId: target.id, activeTab: defaultTab});
+      await recordUserActivity(
+        'تسجيل دخول',
+        'الحساب والجلسة',
+        target.id,
+        `تسجيل دخول ${target.fullName} (الجوال: ${target.phone || target.username})`,
+        updatedUser,
+        target.assignedBranchId
+      );
+      void syncNowRef.current?.({silent: true, forceFull: true});
       if (showWelcome) {
-        notify(`مرحباً ${target.fullName} — تم تسجيل الدخول بنجاح`);
+        notify(`مرحباً ${target.fullName} — تم تسجيل الدخول والمزامنة التلقائية بنجاح`);
       }
       return updatedUser;
     },
-    [settings, enqueueResult, notify, pickDefaultTabForUser]
+    [settings, enqueueResult, notify, pickDefaultTabForUser, recordUserActivity]
   );
 
   const loginWithCredentials = async (
@@ -1155,9 +1304,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const cleanPass = password.trim();
     const normalizedPassDigits = normalizeDigits(cleanPass);
     if (!cleanId || !cleanPass) {
-      return {ok: false, error: 'يرجى إدخال رقم الجوال (أو اسم المستخدم / الرقم الوظيفي) وكلمة المرور'};
+      return {ok: false, error: 'يرجى إدخال رقم الجوال المسجل وكلمة المرور'};
     }
     const target = users.find((u) => {
+      if (cleanPhone.length >= 6) {
+        if (normalizePhoneForLogin(u.phone) === cleanPhone) return true;
+        if (u.staffId) {
+          const linked = staff.find((s) => s.id === u.staffId);
+          if (linked && normalizePhoneForLogin(linked.phone) === cleanPhone) return true;
+        }
+      }
       if (
         u.username.toLowerCase() === cleanId ||
         (u.employeeCode && u.employeeCode.toLowerCase() === cleanId) ||
@@ -1166,19 +1322,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       ) {
         return true;
       }
-      if (cleanPhone.length >= 6) {
-        if (normalizePhoneForLogin(u.phone) === cleanPhone) return true;
-        if (u.staffId) {
-          const linked = staff.find((s) => s.id === u.staffId);
-          if (linked && normalizePhoneForLogin(linked.phone) === cleanPhone) return true;
-        }
-      }
       return false;
     });
     if (!target) {
       return {
         ok: false,
-        error: 'بيانات الدخول غير مطابقة — تحقق من رقم الجوال أو اسم المستخدم أو الرقم الوظيفي',
+        error: 'بيانات الدخول غير مطابقة — تأكد من رقم الجوال المسجل لدى الإدارة أو الرقم الوظيفي',
       };
     }
     if (!target.isActive) {
@@ -1195,8 +1344,22 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const logoutUser = () => {
+    const actor = currentUser;
+    writePersistedSession(null);
     setIsAuthenticated(false);
-    notify('تم تسجيل الخروج بنجاح');
+    void (async () => {
+      if (actor) {
+        await recordUserActivity(
+          'تسجيل خروج',
+          'الحساب والجلسة',
+          actor.id,
+          `خروج ${actor.fullName} من النظام ومزامنة التعديلات تلقائياً`,
+          actor
+        );
+      }
+      await syncNowRef.current?.({silent: true});
+    })();
+    notify('تم تسجيل الخروج ومزامنة البيانات تلقائياً');
   };
 
   const changeOwnPassword = async (
@@ -1220,10 +1383,21 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       pinCode: '',
       passwordHash: hashUserPassword(currentUser.id, cleanNext),
       mustChangePassword: false,
+      passwordUpdatedAt: nowIso,
+      passwordChangedBy: currentUser.fullName,
+      passwordLength: cleanNext.length,
       updatedAt: nowIso,
     };
     setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? updatedUser : u)));
     enqueueResult(await upsertRecordWithOutbox('users', updatedUser));
+    await recordUserActivity(
+      'تغيير كلمة المرور',
+      'الحساب والجلسة',
+      currentUser.id,
+      `قام ${currentUser.fullName} بتعيين كلمة مرور جديدة وتأمين الحساب`,
+      updatedUser
+    );
+    void syncNowRef.current?.({silent: true});
     notify('تم تحديث كلمة المرور بنجاح وتأمين الحساب');
     return {ok: true};
   };
@@ -1280,7 +1454,9 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       ? hashUserPassword(user.id, rawNewPass)
       : user.passwordHash || existing?.passwordHash || hashUserPassword(user.id, INITIAL_ONBOARDING_PASSWORD);
     const mustChangePassword = rawNewPass
-      ? rawNewPass === INITIAL_ONBOARDING_PASSWORD
+      ? typeof user.mustChangePassword === 'boolean'
+        ? user.mustChangePassword
+        : rawNewPass === INITIAL_ONBOARDING_PASSWORD
       : user.mustChangePassword ?? existing?.mustChangePassword ?? false;
 
     const record: UserAccount = {
@@ -1290,6 +1466,9 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       pinCode: '',
       passwordHash,
       mustChangePassword,
+      passwordUpdatedAt: rawNewPass ? nowIso : user.passwordUpdatedAt || existing?.passwordUpdatedAt,
+      passwordChangedBy: rawNewPass ? currentUser.fullName : user.passwordChangedBy || existing?.passwordChangedBy,
+      passwordLength: rawNewPass ? rawNewPass.length : user.passwordLength ?? existing?.passwordLength,
       updatedAt: nowIso,
     };
     setUsers((prev) => {
@@ -1297,6 +1476,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       return exists ? prev.map((u) => (u.id === record.id ? record : u)) : [...prev, record];
     });
     enqueueResult(await upsertRecordWithOutbox('users', record));
+    void recordUserActivity(
+      existing ? (rawNewPass ? 'تحديث بيانات وكلمة مرور مستخدم' : 'تعديل مستخدم') : 'إنشاء مستخدم',
+      'المستخدمين والصلاحيات',
+      record.id,
+      `${existing ? 'تحديث حساب' : 'إضافة حساب'} ${record.fullName} (الجوال: ${cleanPhone || '—'})`
+    );
 
     if (record.staffId) {
       const linkedStaff = staff.find((s) => s.id === record.staffId);
@@ -1326,8 +1511,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('لا يمكن حذف المستخدم النشط حالياً', 'warning');
       return;
     }
+    const target = users.find((u) => u.id === id);
     setUsers((prev) => prev.filter((u) => u.id !== id));
     enqueueResult(await deleteRecordWithOutbox('users', id));
+    void recordUserActivity(
+      'حذف مستخدم',
+      'المستخدمين والصلاحيات',
+      id,
+      `حذف حساب المستخدم ${target?.fullName || id}`
+    );
     notify('تم حذف حساب المستخدم');
   };
 
@@ -1360,6 +1552,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     } else {
       await saveSettingsDB(next);
     }
+    void recordUserActivity(
+      'تحديث إعدادات النظام',
+      'الإعدادات والمزامنة',
+      'settings',
+      `تحديث إعدادات النظام والعملات (${Object.keys(partial).join('، ')})`
+    );
     notify('تم حفظ إعدادات النظام والعملات');
   };
 
@@ -1380,17 +1578,34 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     setExchangeRates(next);
     enqueueResult(await saveExchangeRatesDB(next));
+    void recordUserActivity(
+      'تحديث أسعار الصرف',
+      'المحاسبة والعملات',
+      'exchange_rates',
+      `تحديث أسعار الصرف (دولار: ${usd} / سعودي: ${sar})`
+    );
     notify('تم تحديث أسعار الصرف المرجعية (الطبعتين القديم والجديد والعملات الأجنبية) بنجاح');
   };
 
   const saveBranch = async (branch: Branch, silent = false) => {
+    const isEdit = branches.some((b) => b.id === branch.id);
     const record = {...branch, updatedAt: new Date().toISOString()};
     setBranches((prev) => {
       const exists = prev.some((b) => b.id === record.id);
       return exists ? prev.map((b) => (b.id === record.id ? record : b)) : [...prev, record];
     });
     enqueueResult(await upsertRecordWithOutbox('branches', record));
-    if (!silent) notify(`تم حفظ بيانات ${record.name}`);
+    if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل فرع/نقطة' : 'إضافة فرع/نقطة',
+        'الفروع ونقاط الخدمة',
+        record.id,
+        `${isEdit ? 'تعديل' : 'إضافة'} فرع ${record.name} (${record.code})`,
+        undefined,
+        record.id
+      );
+      notify(`تم حفظ بيانات ${record.name}`);
+    }
   };
 
   const toggleBranchPointClosed = async (branchId: string, isClosed: boolean, reason?: string) => {
@@ -1404,6 +1619,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setBranches((prev) => prev.map((b) => (b.id === branchId ? updated : b)));
     enqueueResult(await upsertRecordWithOutbox('branches', updated));
+    void recordUserActivity(
+      isClosed ? 'إغلاق نقطة استلام' : 'إعادة فتح نقطة استلام',
+      'الفروع ونقاط الخدمة',
+      branchId,
+      `${isClosed ? 'إغلاق' : 'إعادة فتح'} (${target.name})${isClosed && updated.closedReason ? ` — ${updated.closedReason}` : ''}`,
+      undefined,
+      branchId
+    );
     notify(isClosed ? `تم تعيين (${target.name}) كنقطة مغلقة` : `تم إعادة فتح (${target.name}) للاستلام`);
   };
 
@@ -1412,6 +1635,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف الفروع', 'error');
       return;
     }
+    const target = branches.find((b) => b.id === id);
     setBranches((prev) => prev.filter((b) => b.id !== id));
     enqueueResult(await deleteRecordWithOutbox('branches', id));
     if (settings.activeBranchId === id) {
@@ -1419,17 +1643,27 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       setSettings(next);
       await saveSettingsDB(next);
     }
+    void recordUserActivity('حذف فرع', 'الفروع ونقاط الخدمة', id, `حذف الفرع ${target?.name || id}`);
     notify('تم حذف الفرع/النقطة');
   };
 
   const saveTrip = async (trip: Trip, silent = false) => {
+    const isEdit = trips.some((t) => t.id === trip.id);
     const record = {...trip, updatedAt: new Date().toISOString()};
     setTrips((prev) => {
       const exists = prev.some((t) => t.id === record.id);
       return exists ? prev.map((t) => (t.id === record.id ? record : t)) : [record, ...prev];
     });
     enqueueResult(await upsertRecordWithOutbox('trips', record));
-    if (!silent) notify(`تم حفظ الرحلة ${record.tripNumber}`);
+    if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل رحلة' : 'إضافة رحلة',
+        'الرحلات والركاب',
+        record.id,
+        `${isEdit ? 'تحديث' : 'إنشاء'} الرحلة ${record.tripNumber} (${record.routeLabel})`
+      );
+      notify(`تم حفظ الرحلة ${record.tripNumber}`);
+    }
   };
 
   const transferTripEnRoute = async (tripId: string, payload: TransferTripPayload) => {
@@ -1507,6 +1741,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       }
     }
 
+    void recordUserActivity(
+      'نقل رحلة أثناء الطريق',
+      'الرحلات والركاب',
+      tripId,
+      `تحويل الرحلة ${targetTrip.tripNumber} إلى المركبة ${transferLog.toVehicleCode} بقيادة ${transferLog.toDriverName}`
+    );
     notify(
       `تم نقل الرحلة ${targetTrip.tripNumber} بكامل الركاب (${linkedBookings.length}) والطرود (${linkedParcels.length}) إلى ${transferLog.toDriverName}`
     );
@@ -1517,18 +1757,31 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف الرحلات', 'error');
       return;
     }
+    const target = trips.find((t) => t.id === id);
     setTrips((prev) => prev.filter((t) => t.id !== id));
     enqueueResult(await deleteRecordWithOutbox('trips', id));
+    void recordUserActivity('حذف رحلة', 'الرحلات والركاب', id, `حذف الرحلة ${target?.tripNumber || id}`);
     notify('تم حذف سجل الرحلة');
   };
 
   const saveAccountingEntry = async (entry: AccountingEntry) => {
+    const isEdit = accounting.some((a) => a.id === entry.id);
     const record = {...entry, updatedAt: new Date().toISOString()};
     setAccounting((prev) => {
       const exists = prev.some((a) => a.id === record.id);
       return exists ? prev.map((a) => (a.id === record.id ? record : a)) : [record, ...prev];
     });
     enqueueResult(await upsertRecordWithOutbox('accounting', record));
+    if (!record.referenceModule || record.referenceModule === 'manual') {
+      void recordUserActivity(
+        isEdit ? 'تعديل قيد/سند' : 'إضافة قيد/سند',
+        'المحاسبة والصناديق',
+        record.id,
+        `${record.voucherType} رقم ${record.voucherNumber} للطرف ${record.partyName} (${record.debit || record.credit} ${record.currency})`,
+        undefined,
+        record.branchId
+      );
+    }
   };
 
   const deleteAccountingEntry = async (id: string) => {
@@ -1536,8 +1789,15 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف القيود أو السندات المعتمدة', 'error');
       return;
     }
+    const target = accounting.find((a) => a.id === id);
     setAccounting((prev) => prev.filter((a) => a.id !== id));
     enqueueResult(await deleteRecordWithOutbox('accounting', id));
+    void recordUserActivity(
+      'حذف قيد/سند',
+      'المحاسبة والصناديق',
+      id,
+      `حذف ${target?.voucherType || 'سند'} ${target?.voucherNumber || id}`
+    );
     notify('تم حذف القيد/السند المحاسبي');
   };
 
@@ -1616,6 +1876,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     enqueueResult(await upsertRecordWithOutbox('bookings', record));
 
     if (!silent) {
+      void recordUserActivity(
+        bookings.some((b) => b.id === record.id) ? 'تعديل تذكرة/حجز' : 'إصدار تذكرة/حجز',
+        'الرحلات والركاب',
+        record.id,
+        `${record.bookingType === 'general' ? 'حجز عام' : 'تذكرة'} ${record.ticketNumber} — ${record.passengerName} (${record.fareAmount} ${record.currency})`,
+        undefined,
+        record.branchId
+      );
       notify(
         record.bookingType === 'general'
           ? `تم تسجيل الحجز العام ${record.ticketNumber}${receiptEntry ? ` وترحيل سند قبض ${receiptEntry.voucherNumber}` : ''}`
@@ -1625,14 +1893,148 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return {booking: record, receiptEntry};
   };
 
-  const ensureBookingReceiptVoucher = async (bookingId: string): Promise<AccountingEntry | null> => {
+  const collectBookingRemainingVoucher = async (
+    bookingId: string,
+    confirmingBranchId?: string
+  ): Promise<AccountingEntry | null> => {
     const found = bookings.find((b) => b.id === bookingId);
     if (!found) return null;
+
+    const existingAlighting = accounting.find(
+      (a) =>
+        (found.alightingReceiptAccountingEntryId && a.id === found.alightingReceiptAccountingEntryId) ||
+        (found.alightingReceiptVoucherNumber && a.voucherNumber === found.alightingReceiptVoucherNumber) ||
+        (a.referenceModule === 'trips' &&
+          a.voucherType === 'سند قبض' &&
+          a.description.includes(found.ticketNumber) &&
+          (a.description.includes('تحصيل المتبقي') || a.description.includes('عند النزول')))
+    );
+    if (existingAlighting) {
+      if (!found.alightingReceiptAccountingEntryId || !found.alightingReceiptVoucherNumber) {
+        const patched: TicketBooking = {
+          ...found,
+          alightingReceiptAccountingEntryId: existingAlighting.id,
+          alightingReceiptVoucherNumber: existingAlighting.voucherNumber,
+          remainingCollectedAt: found.remainingCollectedAt || existingAlighting.createdAt,
+          updatedAt: new Date().toISOString(),
+        };
+        setBookings((prev) => prev.map((b) => (b.id === patched.id ? patched : b)));
+        enqueueResult(await upsertRecordWithOutbox('bookings', patched));
+      }
+      return existingAlighting;
+    }
+
+    const paidNow =
+      typeof found.paidNowAmount === 'number'
+        ? found.paidNowAmount
+        : found.paymentMethod === 'آجل'
+        ? 0
+        : found.fareAmount;
+    const remaining =
+      typeof found.remainingAmount === 'number'
+        ? found.remainingAmount
+        : Math.max(0, found.fareAmount - paidNow);
+
+    if (remaining <= 0) {
+      notify('لا يوجد مبلغ متبقٍ غير مدفوع على هذه التذكرة/الحجز', 'warning');
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const trip = found.tripId ? trips.find((t) => t.id === found.tripId) : undefined;
+    const targetBranchId =
+      confirmingBranchId ||
+      (settings.activeBranchId !== 'ALL' ? settings.activeBranchId : undefined) ||
+      found.destinationBranchId ||
+      trip?.destinationBranchId ||
+      found.branchId;
+    const brName = branches.find((b) => b.id === targetBranchId)?.name || 'صندوق الفرع المستلم';
+    const voucherNumber = found.alightingReceiptVoucherNumber || `RV-${Date.now().toString().slice(-6)}`;
+    const entryId = found.alightingReceiptAccountingEntryId || generateId('ACC');
+
+    const arrivalEntry: AccountingEntry = {
+      id: entryId,
+      voucherNumber,
+      date: todayISO(),
+      branchId: targetBranchId,
+      voucherType: 'سند قبض',
+      accountPartyType: 'صندوق فرع',
+      partyId: targetBranchId,
+      partyName: brName,
+      description: `تحصيل المتبقي عند النزول — ${found.bookingType === 'general' ? 'حجز عام' : 'تذكرة'} ${found.ticketNumber} (${found.passengerName})${
+        paidNow > 0 ? ` [المدفوع مسبقاً عند الركوب: ${paidNow}]` : ''
+      }`,
+      debit: remaining,
+      credit: 0,
+      currency: found.currency,
+      exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
+      referenceModule: 'trips',
+      referenceId: found.tripId || found.id,
+      createdBy: currentUser.fullName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await saveAccountingEntry(arrivalEntry);
+
+    const updated: TicketBooking = {
+      ...found,
+      status: found.status === 'مؤكد' ? 'راكب' : found.status,
+      alightingConfirmed: true,
+      alightingConfirmedAt: found.alightingConfirmedAt || nowIso,
+      alightingConfirmedBy: found.alightingConfirmedBy || currentUser.fullName,
+      alightingBranchId: targetBranchId,
+      alightingReceiptVoucherNumber: voucherNumber,
+      alightingReceiptAccountingEntryId: entryId,
+      remainingCollectedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
+    enqueueResult(await upsertRecordWithOutbox('bookings', updated));
+    void recordUserActivity(
+      'تحصيل متبقي تذكرة وسند قبض',
+      'الرحلات والركاب',
+      bookingId,
+      `تحصيل المتبقي (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber} للراكب ${found.passengerName}`,
+      undefined,
+      targetBranchId
+    );
+    notify(`تم تحصيل المبلغ المتبقي (${remaining} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
+    return arrivalEntry;
+  };
+
+  const ensureBookingReceiptVoucher = async (
+    bookingId: string,
+    mode: 'auto' | 'initial' | 'remaining' = 'auto'
+  ): Promise<AccountingEntry | null> => {
+    const found = bookings.find((b) => b.id === bookingId);
+    if (!found) return null;
+
+    const paidNow =
+      typeof found.paidNowAmount === 'number'
+        ? found.paidNowAmount
+        : found.paymentMethod === 'آجل'
+        ? 0
+        : found.fareAmount;
+    const remaining =
+      typeof found.remainingAmount === 'number'
+        ? found.remainingAmount
+        : Math.max(0, found.fareAmount - paidNow);
+
+    if (
+      mode === 'remaining' ||
+      (mode === 'auto' && remaining > 0 && (Boolean(found.alightingConfirmed) || Boolean(found.remainingCollectedAt) || paidNow <= 0))
+    ) {
+      return await collectBookingRemainingVoucher(bookingId);
+    }
+
     const existing = accounting.find(
       (a) =>
         (found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
         (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
-        (a.referenceModule === 'trips' && a.voucherType === 'سند قبض' && a.description.includes(found.ticketNumber))
+        (a.referenceModule === 'trips' &&
+          a.voucherType === 'سند قبض' &&
+          a.description.includes(found.ticketNumber) &&
+          !a.description.includes('تحصيل المتبقي'))
     );
     if (existing) {
       if (!found.receiptAccountingEntryId || !found.receiptVoucherNumber) {
@@ -1647,13 +2049,11 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       }
       return existing;
     }
-    const paidNow =
-      typeof found.paidNowAmount === 'number'
-        ? found.paidNowAmount
-        : found.paymentMethod === 'آجل'
-        ? 0
-        : found.fareAmount;
+
     if (paidNow <= 0 || found.paymentMethod === 'آجل') {
+      if (remaining > 0) {
+        return await collectBookingRemainingVoucher(bookingId);
+      }
       notify('هذه التذكرة/الحجز آجلة ولم يُدفع منها مبلغ بعد لإصدار سند قبض', 'warning');
       return null;
     }
@@ -1689,6 +2089,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
     enqueueResult(await upsertRecordWithOutbox('bookings', updated));
+    void recordUserActivity(
+      'تسكين حجز عام على رحلة',
+      'الرحلات والركاب',
+      bookingId,
+      `إلحاق الراكب ${found.passengerName} بالرحلة ${targetTrip.tripNumber} (مقعد ${updated.seatNumber})`
+    );
     notify(`تم إلحاق الراكب ${found.passengerName} بالرحلة ${targetTrip.tripNumber} (مقعد ${updated.seatNumber})`);
   };
 
@@ -1707,46 +2113,33 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       trip?.destinationBranchId ||
       found.branchId;
 
-    const updated: TicketBooking = {
-      ...found,
-      status: found.status === 'مؤكد' ? 'راكب' : found.status,
-      alightingConfirmed: true,
-      alightingConfirmedAt: nowIso,
-      alightingConfirmedBy: currentUser.fullName,
-      alightingBranchId: targetBranchId,
-      updatedAt: nowIso,
-    };
-
-    setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
-    enqueueResult(await upsertRecordWithOutbox('bookings', updated));
-
     const remaining = Number(found.remainingAmount) || 0;
     let arrivalEntry: AccountingEntry | undefined;
     if (remaining > 0 && found.paymentMethod !== 'آجل') {
-      const brName = branches.find((b) => b.id === targetBranchId)?.name || 'صندوق الفرع المستلم';
-      arrivalEntry = {
-        id: generateId('ACC'),
-        voucherNumber: `RV-${Date.now().toString().slice(-6)}`,
-        date: todayISO(),
-        branchId: targetBranchId,
-        voucherType: 'سند قبض',
-        accountPartyType: 'صندوق فرع',
-        partyId: targetBranchId,
-        partyName: brName,
-        description: `تحصيل المتبقي عند نزول الراكب ${found.passengerName} — تذكرة ${found.ticketNumber}`,
-        debit: remaining,
-        credit: 0,
-        currency: found.currency,
-        exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
-        referenceModule: 'trips',
-        referenceId: found.tripId || found.id,
-        createdBy: currentUser.fullName,
-        createdAt: nowIso,
+      const collected = await collectBookingRemainingVoucher(bookingId, targetBranchId);
+      arrivalEntry = collected || undefined;
+    } else {
+      const updated: TicketBooking = {
+        ...found,
+        status: found.status === 'مؤكد' ? 'راكب' : found.status,
+        alightingConfirmed: true,
+        alightingConfirmedAt: nowIso,
+        alightingConfirmedBy: currentUser.fullName,
+        alightingBranchId: targetBranchId,
         updatedAt: nowIso,
       };
-      await saveAccountingEntry(arrivalEntry);
+      setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
+      enqueueResult(await upsertRecordWithOutbox('bookings', updated));
+      void recordUserActivity(
+        'تأكيد نزول راكب',
+        'الرحلات والركاب',
+        bookingId,
+        `تأكيد نزول الراكب ${found.passengerName} (تذكرة ${found.ticketNumber})`,
+        undefined,
+        targetBranchId
+      );
+      notify(`تم تأكيد نزول الراكب ${found.passengerName} من قبل مدير الفرع`);
     }
-    notify(`تم تأكيد نزول الراكب ${found.passengerName} من قبل مدير الفرع`);
     return arrivalEntry;
   };
 
@@ -1876,6 +2269,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
     enqueueResult(await upsertRecordWithOutbox('bookings', updated));
+    void recordUserActivity(
+      'اعتماد خصم على تذكرة',
+      'الرحلات والركاب',
+      bookingId,
+      `خصم ${cleanDiscount} ${found.currency} على التذكرة ${found.ticketNumber} (${found.passengerName}) — السبب: ${cleanReason}`,
+      undefined,
+      found.branchId
+    );
 
     notify(
       `تم اعتماد خصم ${cleanDiscount} على التذكرة ${found.ticketNumber} (الصافي: ${newNetFare})${
@@ -1891,12 +2292,29 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const updated: TicketBooking = {...found, status, updatedAt: new Date().toISOString()};
     setBookings((prev) => prev.map((b) => (b.id === id ? updated : b)));
     enqueueResult(await upsertRecordWithOutbox('bookings', updated));
+    void recordUserActivity(
+      'تحديث حالة تذكرة',
+      'الرحلات والركاب',
+      id,
+      `تحديث حالة التذكرة ${found.ticketNumber} (${found.passengerName}) إلى (${status})`,
+      undefined,
+      found.branchId
+    );
     notify(`تم تحديث حالة التذكرة إلى: ${status}`);
   };
 
   const deleteBooking = async (id: string) => {
+    const found = bookings.find((b) => b.id === id);
     setBookings((prev) => prev.filter((b) => b.id !== id));
     enqueueResult(await deleteRecordWithOutbox('bookings', id));
+    void recordUserActivity(
+      'حذف تذكرة',
+      'الرحلات والركاب',
+      id,
+      `حذف التذكرة ${found?.ticketNumber || id}${found ? ` (${found.passengerName})` : ''}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف التذكرة');
   };
 
@@ -1976,6 +2394,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     enqueueResult(await upsertRecordWithOutbox('parcels', record));
 
     if (!silent) {
+      void recordUserActivity(
+        parcels.some((p) => p.id === record.id) ? 'تعديل بوليصة طرد' : 'إصدار بوليصة طرد',
+        'الطرود والشحن',
+        record.id,
+        `طرد ${record.trackingNumber} من ${record.senderName} إلى ${record.receiverName} (أجرة: ${record.shippingFee} ${record.currency})`,
+        undefined,
+        record.senderBranchId
+      );
       notify(
         `تم حفظ بوليصة الطرد ${record.trackingNumber}${receiptEntry ? ` وسند قبض ${receiptEntry.voucherNumber}` : ''}`
       );
@@ -1983,28 +2409,35 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     return {parcel: record, receiptEntry};
   };
 
-  const ensureParcelReceiptVoucher = async (parcelId: string): Promise<AccountingEntry | null> => {
+  const collectParcelRemainingVoucher = async (
+    parcelId: string,
+    collectingBranchId?: string
+  ): Promise<AccountingEntry | null> => {
     const found = parcels.find((p) => p.id === parcelId);
     if (!found) return null;
-    const existing = accounting.find(
+
+    const existingDelivery = accounting.find(
       (a) =>
         (found.deliveryReceiptAccountingEntryId && a.id === found.deliveryReceiptAccountingEntryId) ||
-        (found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
-        (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
-        (a.referenceModule === 'parcels' && a.referenceId === found.id && a.voucherType === 'سند قبض')
+        (found.deliveryReceiptVoucherNumber && a.voucherNumber === found.deliveryReceiptVoucherNumber) ||
+        (a.referenceModule === 'parcels' &&
+          a.referenceId === found.id &&
+          a.voucherType === 'سند قبض' &&
+          (a.description.includes('عند التسليم') || a.description.includes('المتبقي')))
     );
-    if (existing) {
-      if (!found.receiptAccountingEntryId || !found.receiptVoucherNumber) {
+    if (existingDelivery) {
+      if (!found.deliveryReceiptAccountingEntryId || !found.deliveryReceiptVoucherNumber) {
         const patched: Parcel = {
           ...found,
-          receiptAccountingEntryId: existing.id,
-          receiptVoucherNumber: found.receiptVoucherNumber || existing.voucherNumber,
+          deliveryReceiptAccountingEntryId: existingDelivery.id,
+          deliveryReceiptVoucherNumber: existingDelivery.voucherNumber,
+          remainingCollectedAt: found.remainingCollectedAt || existingDelivery.createdAt,
           updatedAt: new Date().toISOString(),
         };
         setParcels((prev) => prev.map((p) => (p.id === patched.id ? patched : p)));
         enqueueResult(await upsertRecordWithOutbox('parcels', patched));
       }
-      return existing;
+      return existingDelivery;
     }
 
     const paidAtSend =
@@ -2013,52 +2446,142 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         : found.paymentType === 'مدفوع مسبقاً' && found.paymentMethod !== 'آجل'
         ? found.shippingFee
         : 0;
+    const dueReceive =
+      typeof found.dueAtReceiveAmount === 'number'
+        ? found.dueAtReceiveAmount
+        : found.paymentType === 'الدفع عند الاستلام'
+        ? found.shippingFee + (found.codAmount || 0)
+        : found.codAmount || 0;
+
+    if (dueReceive <= 0) {
+      notify('لا يوجد مبلغ متبقٍ غير مدفوع على هذا الطرد عند الاستلام', 'warning');
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const branchId = collectingBranchId || found.receiverBranchId;
+    const brName = branches.find((b) => b.id === branchId)?.name || 'فرع الاستلام';
+    const voucherNumber = found.deliveryReceiptVoucherNumber || `RV-${Date.now().toString().slice(-6)}`;
+    const entryId = found.deliveryReceiptAccountingEntryId || generateId('ACC');
+
+    const entry: AccountingEntry = {
+      id: entryId,
+      voucherNumber,
+      date: todayISO(),
+      branchId,
+      voucherType: 'سند قبض',
+      accountPartyType: 'عميل/مرسل',
+      partyId: `receiver-${found.receiverPhone}`,
+      partyName: found.receiverName,
+      description: `تحصيل المتبقي عند التسليم لبوليصة الطرد ${found.trackingNumber}${
+        paidAtSend > 0 ? ` [المدفوع مسبقاً عند الإرسال: ${paidAtSend}]` : ''
+      }`,
+      debit: dueReceive,
+      credit: 0,
+      currency: found.currency,
+      exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
+      referenceModule: 'parcels',
+      referenceId: found.id,
+      createdBy: currentUser.fullName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await saveAccountingEntry(entry);
+
+    const nextHistory =
+      found.status === 'تم التسليم'
+        ? found.statusHistory
+        : [
+            ...found.statusHistory,
+            {
+              status: 'تم التسليم' as ParcelStatus,
+              timestamp: nowIso,
+              branchName: brName,
+              note: `تحصيل المبلغ المتبقي (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber} بواسطة ${currentUser.fullName}`,
+            },
+          ];
+
+    const patched: Parcel = {
+      ...found,
+      status: 'تم التسليم',
+      statusHistory: nextHistory,
+      deliveryReceiptVoucherNumber: voucherNumber,
+      deliveryReceiptAccountingEntryId: entryId,
+      remainingCollectedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setParcels((prev) => prev.map((p) => (p.id === patched.id ? patched : p)));
+    enqueueResult(await upsertRecordWithOutbox('parcels', patched));
+    void recordUserActivity(
+      'تحصيل متبقي طرد وسند قبض',
+      'الطرود والشحن',
+      found.id,
+      `تحصيل المتبقي عند الاستلام (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber} للطرد ${found.trackingNumber}`,
+      undefined,
+      branchId
+    );
+    notify(`تم تحصيل المبلغ المتبقي (${dueReceive} ${found.currency}) وإصدار سند قبض ${voucherNumber}`);
+    return entry;
+  };
+
+  const ensureParcelReceiptVoucher = async (
+    parcelId: string,
+    mode: 'auto' | 'send' | 'delivery' = 'auto'
+  ): Promise<AccountingEntry | null> => {
+    const found = parcels.find((p) => p.id === parcelId);
+    if (!found) return null;
+
+    const paidAtSend =
+      typeof found.paidAtSendAmount === 'number'
+        ? found.paidAtSendAmount
+        : found.paymentType === 'مدفوع مسبقاً' && found.paymentMethod !== 'آجل'
+        ? found.shippingFee
+        : 0;
+    const dueReceive =
+      typeof found.dueAtReceiveAmount === 'number'
+        ? found.dueAtReceiveAmount
+        : found.paymentType === 'الدفع عند الاستلام'
+        ? found.shippingFee + (found.codAmount || 0)
+        : found.codAmount || 0;
+
+    if (
+      mode === 'delivery' ||
+      (mode === 'auto' && dueReceive > 0 && (found.status === 'تم التسليم' || Boolean(found.deliveryReceiptAccountingEntryId) || Boolean(found.remainingCollectedAt) || paidAtSend <= 0))
+    ) {
+      return await collectParcelRemainingVoucher(parcelId);
+    }
+
+    const existingSend = accounting.find(
+      (a) =>
+        (found.receiptAccountingEntryId && a.id === found.receiptAccountingEntryId) ||
+        (found.receiptVoucherNumber && a.voucherNumber === found.receiptVoucherNumber) ||
+        (a.referenceModule === 'parcels' &&
+          a.referenceId === found.id &&
+          a.voucherType === 'سند قبض' &&
+          !a.description.includes('عند التسليم') &&
+          !a.description.includes('المتبقي عند التسليم'))
+    );
+    if (existingSend) {
+      if (!found.receiptAccountingEntryId || !found.receiptVoucherNumber) {
+        const patched: Parcel = {
+          ...found,
+          receiptAccountingEntryId: existingSend.id,
+          receiptVoucherNumber: found.receiptVoucherNumber || existingSend.voucherNumber,
+          updatedAt: new Date().toISOString(),
+        };
+        setParcels((prev) => prev.map((p) => (p.id === patched.id ? patched : p)));
+        enqueueResult(await upsertRecordWithOutbox('parcels', patched));
+      }
+      return existingSend;
+    }
+
     if (paidAtSend > 0 && found.paymentMethod !== 'آجل') {
       const res = await saveParcel(found, true, true);
       return res.receiptEntry || null;
     }
 
-    if (found.status === 'تم التسليم' && found.paymentMethod !== 'آجل') {
-      const totalToCollect =
-        typeof found.dueAtReceiveAmount === 'number'
-          ? found.dueAtReceiveAmount
-          : found.paymentType === 'الدفع عند الاستلام'
-          ? found.shippingFee + found.codAmount
-          : found.codAmount;
-      if (totalToCollect > 0) {
-        const nowIso = new Date().toISOString();
-        const voucherNumber = found.deliveryReceiptVoucherNumber || `RV-${Date.now().toString().slice(-6)}`;
-        const entry: AccountingEntry = {
-          id: found.deliveryReceiptAccountingEntryId || generateId('ACC'),
-          voucherNumber,
-          date: found.updatedAt.slice(0, 10) || todayISO(),
-          branchId: found.receiverBranchId,
-          voucherType: 'سند قبض',
-          accountPartyType: 'عميل/مرسل',
-          partyId: `receiver-${found.receiverPhone}`,
-          partyName: found.receiverName,
-          description: `تحصيل عند التسليم لبوليصة الطرد ${found.trackingNumber}`,
-          debit: totalToCollect,
-          credit: 0,
-          currency: found.currency,
-          exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
-          referenceModule: 'parcels',
-          referenceId: found.id,
-          createdBy: settings.operatorName,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        await saveAccountingEntry(entry);
-        const patched: Parcel = {
-          ...found,
-          deliveryReceiptVoucherNumber: voucherNumber,
-          deliveryReceiptAccountingEntryId: entry.id,
-          updatedAt: nowIso,
-        };
-        setParcels((prev) => prev.map((p) => (p.id === patched.id ? patched : p)));
-        enqueueResult(await upsertRecordWithOutbox('parcels', patched));
-        return entry;
-      }
+    if (dueReceive > 0) {
+      return await collectParcelRemainingVoucher(parcelId);
     }
 
     notify('هذا الطرد محدد للدفع عند الاستلام أو آجل ولم يتم تحصيل مبلغه بعد', 'warning');
@@ -2216,6 +2739,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setParcels((prev) => prev.map((p) => (p.id === parcelId ? updated : p)));
     enqueueResult(await upsertRecordWithOutbox('parcels', updated));
+    void recordUserActivity(
+      'اعتماد خصم على طرد',
+      'الطرود والشحن',
+      parcelId,
+      `خصم ${cleanDiscount} ${found.currency} على الطرد ${found.trackingNumber} — السبب: ${cleanReason}`,
+      undefined,
+      found.senderBranchId
+    );
 
     notify(
       `تم اعتماد خصم ${cleanDiscount} على بوليصة الطرد ${found.trackingNumber} (الصافي: ${newNetShip})${
@@ -2229,8 +2760,9 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     const found = parcels.find((p) => p.id === parcelId);
     if (!found) return;
     const nowIso = new Date().toISOString();
+    const targetBrId = confirmingBranchId || found.receiverBranchId;
     const brName =
-      branches.find((b) => b.id === (confirmingBranchId || found.receiverBranchId))?.name ||
+      branches.find((b) => b.id === targetBrId)?.name ||
       'الفرع المستلم';
     const nextStatus: ParcelStatus =
       found.status === 'مستلم' || found.status === 'في الطريق' ? 'واصل للفرع' : found.status;
@@ -2254,6 +2786,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setParcels((prev) => prev.map((p) => (p.id === parcelId ? updated : p)));
     enqueueResult(await upsertRecordWithOutbox('parcels', updated));
+    void recordUserActivity(
+      'تأكيد وصول طرد للفرع',
+      'الطرود والشحن',
+      parcelId,
+      `تأكيد استلام الطرد ${found.trackingNumber} في ${brName}`,
+      undefined,
+      targetBrId
+    );
     notify(`تم تأكيد استلام الطرد ${found.trackingNumber} في ${brName}`);
   };
 
@@ -2285,6 +2825,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setParcels((prev) => prev.map((p) => (p.id === parcelId ? updated : p)));
     enqueueResult(await upsertRecordWithOutbox('parcels', updated));
+    void recordUserActivity(
+      'تسليم طرد لنقطة مؤقتة',
+      'الطرود والشحن',
+      parcelId,
+      `تسليم الطرد ${found.trackingNumber} لنقطة مؤقتة (${dropoff.pointName}) — السبب: ${dropoff.reason}`,
+      undefined,
+      found.receiverBranchId
+    );
     notify(`تم توثيق تسليم الطرد ${found.trackingNumber} للنقطة المؤقتة (${dropoff.pointName})`);
   };
 
@@ -2309,6 +2857,12 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
 
     let deliveryEntry: AccountingEntry | undefined;
     if (nextStatus === 'تم التسليم' && !found.deliveryReceiptAccountingEntryId) {
+      const paidAtSend =
+        typeof found.paidAtSendAmount === 'number'
+          ? found.paidAtSendAmount
+          : found.paymentType === 'مدفوع مسبقاً' && found.paymentMethod !== 'آجل'
+          ? found.shippingFee
+          : 0;
       const totalToCollect =
         typeof found.dueAtReceiveAmount === 'number'
           ? found.dueAtReceiveAmount
@@ -2327,14 +2881,16 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           accountPartyType: 'عميل/مرسل',
           partyId: `receiver-${found.receiverPhone}`,
           partyName: found.receiverName,
-          description: `تحصيل عند التسليم لبوليصة الطرد ${found.trackingNumber}`,
+          description: `تحصيل المتبقي عند التسليم لبوليصة الطرد ${found.trackingNumber}${
+            paidAtSend > 0 ? ` [المدفوع مسبقاً عند الإرسال: ${paidAtSend}]` : ''
+          }`,
           debit: totalToCollect,
           credit: 0,
           currency: found.currency,
           exchangeRateToYer: found.exchangeRateToYer || getRateForCurrency(found.currency),
           referenceModule: 'parcels',
           referenceId: found.id,
-          createdBy: settings.operatorName,
+          createdBy: currentUser.fullName,
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -2343,12 +2899,21 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
           ...updated,
           deliveryReceiptVoucherNumber: voucherNumber,
           deliveryReceiptAccountingEntryId: entryId,
+          remainingCollectedAt: nowIso,
         };
       }
     }
 
     setParcels((prev) => prev.map((p) => (p.id === id ? updated : p)));
     enqueueResult(await upsertRecordWithOutbox('parcels', updated));
+    void recordUserActivity(
+      'تحديث حالة طرد',
+      'الطرود والشحن',
+      id,
+      `تحديث حالة الطرد ${found.trackingNumber} إلى (${nextStatus})${
+        deliveryEntry ? ` مع سند قبض متبقي ${deliveryEntry.voucherNumber} (${deliveryEntry.debit})` : ''
+      }`
+    );
 
     notify(
       `تم تحديث حالة الطرد ${found.trackingNumber} إلى: ${nextStatus}${
@@ -2359,8 +2924,10 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
   };
 
   const deleteParcel = async (id: string) => {
+    const found = parcels.find((p) => p.id === id);
     setParcels((prev) => prev.filter((p) => p.id !== id));
     enqueueResult(await deleteRecordWithOutbox('parcels', id));
+    void recordUserActivity('حذف طرد', 'الطرود والشحن', id, `حذف الطرد ${found?.trackingNumber || id}`);
     notify('تم حذف بوليصة الطرد');
   };
 
@@ -2422,6 +2989,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       };
     }
 
+    const isEdit = custodies.some((c) => c.id === record.id);
     setCustodies((prev) => {
       const exists = prev.some((c) => c.id === record.id);
       return exists ? prev.map((c) => (c.id === record.id ? record : c)) : [record, ...prev];
@@ -2429,6 +2997,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     enqueueResult(await upsertRecordWithOutbox('custodies', record));
 
     if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل عهدة سائق' : 'فتح عهدة سائق',
+        'عهد السائقين',
+        record.id,
+        `عهدة ${record.custodyNumber} للسائق ${record.driverName} (${record.openingAdvance} ${record.currency})`,
+        undefined,
+        record.branchId
+      );
       notify(
         `تم حفظ عهدة السائق ${record.custodyNumber}${
           disbursementEntry ? ` وترحيل سند صرف عهدة ${disbursementEntry.voucherNumber}` : ''
@@ -2511,6 +3087,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         updatedAt: nowIso,
       });
     }
+    void recordUserActivity(
+      'إغلاق وترحيل عهدة سائق',
+      'عهد السائقين',
+      id,
+      `إغلاق عهدة ${updated.custodyNumber} للسائق ${updated.driverName} (صافي: ${updated.netBalance} ${updated.currency})`,
+      undefined,
+      updated.branchId
+    );
     notify(`تم إغلاق العهدة ${updated.custodyNumber} وترحيل الفروقات لكشف حساب السائق`);
   };
 
@@ -2519,19 +3103,39 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف العهد', 'error');
       return;
     }
+    const found = custodies.find((c) => c.id === id);
     setCustodies((prev) => prev.filter((c) => c.id !== id));
     enqueueResult(await deleteRecordWithOutbox('custodies', id));
+    void recordUserActivity(
+      'حذف عهدة سائق',
+      'عهد السائقين',
+      id,
+      `حذف العهدة ${found?.custodyNumber || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف سجل العهدة');
   };
 
   const saveSettlement = async (settlement: DailySettlement, silent = false) => {
+    const isEdit = settlements.some((s) => s.id === settlement.id);
     const record = {...settlement, updatedAt: new Date().toISOString()};
     setSettlements((prev) => {
       const exists = prev.some((s) => s.id === record.id);
       return exists ? prev.map((s) => (s.id === record.id ? record : s)) : [record, ...prev];
     });
     enqueueResult(await upsertRecordWithOutbox('settlements', record));
-    if (!silent) notify(`تم حفظ محضر التسوية اليومية ${record.settlementNumber}`);
+    if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل محضر تسوية' : 'إنشاء محضر تسوية يومية',
+        'التسوية اليومية',
+        record.id,
+        `محضر تسوية ${record.settlementNumber} لتاريخ ${record.date}`,
+        undefined,
+        record.branchId
+      );
+      notify(`تم حفظ محضر التسوية اليومية ${record.settlementNumber}`);
+    }
   };
 
   const reviewSettlement = async (id: string, status: SettlementReviewStatus, note: string) => {
@@ -2585,6 +3189,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setSettlements((prev) => prev.map((s) => (s.id === id ? updated : s)));
     enqueueResult(await upsertRecordWithOutbox('settlements', updated));
+    void recordUserActivity(
+      'مراجعة واعتماد تسوية يومية',
+      'التسوية اليومية',
+      id,
+      `مراجعة المحضر ${found.settlementNumber} بحالة (${status})${note ? ` — ${note}` : ''}`,
+      undefined,
+      found.branchId
+    );
     notify(
       status === 'معتمد ومطابق' && settlementAccountingEntryId
         ? `تم اعتماد التسوية ${found.settlementNumber} وترحيل قيود التوريد محاسبياً`
@@ -2597,12 +3209,22 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف التسويات', 'error');
       return;
     }
+    const found = settlements.find((s) => s.id === id);
     setSettlements((prev) => prev.filter((s) => s.id !== id));
     enqueueResult(await deleteRecordWithOutbox('settlements', id));
+    void recordUserActivity(
+      'حذف محضر تسوية',
+      'التسوية اليومية',
+      id,
+      `حذف التسوية ${found?.settlementNumber || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف سجل التسوية');
   };
 
   const saveStaff = async (member: StaffMember, silent = false) => {
+    const isEdit = staff.some((s) => s.id === member.id);
     const nowIso = new Date().toISOString();
     const cleanPhone = normalizeDigits(member.phone || '').trim();
     const record: StaffMember = {...member, phone: cleanPhone, updatedAt: nowIso};
@@ -2625,7 +3247,17 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       }
     }
 
-    if (!silent) notify(`تم حفظ بيانات ${record.category === 'سائق' ? 'السائق' : 'الموظف'}: ${record.fullName}`);
+    if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل بيانات موظف/سائق' : 'إضافة موظف/سائق',
+        'الموظفون والعقود',
+        record.id,
+        `${isEdit ? 'تعديل' : 'تسجيل'} ${record.category}: ${record.fullName} (${record.employeeCode})`,
+        undefined,
+        record.branchId
+      );
+      notify(`تم حفظ بيانات ${record.category === 'سائق' ? 'السائق' : 'الموظف'}: ${record.fullName}`);
+    }
   };
 
   const deleteStaff = async (id: string) => {
@@ -2633,19 +3265,39 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف ملفات الموظفين', 'error');
       return;
     }
+    const found = staff.find((s) => s.id === id);
     setStaff((prev) => prev.filter((s) => s.id !== id));
     enqueueResult(await deleteRecordWithOutbox('staff', id));
+    void recordUserActivity(
+      'حذف سجل موظف/سائق',
+      'الموظفون والعقود',
+      id,
+      `حذف ملف ${found?.fullName || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف سجل الموظف/السائق');
   };
 
   const saveContract = async (contract: EmploymentContract, silent = false) => {
+    const isEdit = contracts.some((c) => c.id === contract.id);
     const record = {...contract, updatedAt: new Date().toISOString()};
     setContracts((prev) => {
       const exists = prev.some((c) => c.id === record.id);
       return exists ? prev.map((c) => (c.id === record.id ? record : c)) : [record, ...prev];
     });
     enqueueResult(await upsertRecordWithOutbox('contracts', record));
-    if (!silent) notify(`تم حفظ العقد رقم ${record.contractNumber}`);
+    if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل عقد عمل' : 'إنشاء عقد عمل',
+        'الموظفون والعقود',
+        record.id,
+        `عقد ${record.contractNumber} — ${record.staffName} (${record.agreedSalary} ${record.currency})`,
+        undefined,
+        record.branchId
+      );
+      notify(`تم حفظ العقد رقم ${record.contractNumber}`);
+    }
   };
 
   const renewContract = async (contractId: string) => {
@@ -2664,6 +3316,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setContracts((prev) => prev.map((c) => (c.id === contractId ? updated : c)));
     enqueueResult(await upsertRecordWithOutbox('contracts', updated));
+    void recordUserActivity(
+      'تجديد عقد عمل',
+      'الموظفون والعقود',
+      contractId,
+      `تجديد العقد ${found.contractNumber} للموظف ${found.staffName} حتى ${nextEnd}`,
+      undefined,
+      found.branchId
+    );
     notify(`تم تجديد العقد ${found.contractNumber} لمدة سنة إضافية حتى ${nextEnd}`);
   };
 
@@ -2672,12 +3332,22 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف العقود', 'error');
       return;
     }
+    const found = contracts.find((c) => c.id === id);
     setContracts((prev) => prev.filter((c) => c.id !== id));
     enqueueResult(await deleteRecordWithOutbox('contracts', id));
+    void recordUserActivity(
+      'حذف عقد عمل',
+      'الموظفون والعقود',
+      id,
+      `حذف العقد ${found?.contractNumber || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف العقد');
   };
 
   const saveViolation = async (violation: ViolationRecord, postAccountingPenalty = false, silent = false) => {
+    const isEdit = violations.some((v) => v.id === violation.id);
     const nowIso = new Date().toISOString();
     let entryId = violation.accountingEntryId;
 
@@ -2724,6 +3394,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     enqueueResult(await upsertRecordWithOutbox('violations', record));
     if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تحديث مخالفة' : 'رصد مخالفة',
+        'المخالفات والجزاءات',
+        record.id,
+        `مخالفة ${record.violationNumber} ضد ${record.staffName} (${record.status})`,
+        undefined,
+        record.branchId
+      );
       notify(
         entryId && postAccountingPenalty
           ? `تم تسجيل المخالفة ${record.violationNumber} وترحيل قيد الخصم المالي محاسبياً`
@@ -2757,13 +3435,23 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف المخالفات', 'error');
       return;
     }
+    const found = violations.find((v) => v.id === id);
     setViolations((prev) => prev.filter((v) => v.id !== id));
     enqueueResult(await deleteRecordWithOutbox('violations', id));
+    void recordUserActivity(
+      'حذف مخالفة',
+      'المخالفات والجزاءات',
+      id,
+      `حذف المخالفة ${found?.violationNumber || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف سجل المخالفة');
   };
 
   // --- Bonuses CRUD + Approval/Disbursement ---
   const saveBonus = async (bonus: BonusRecord, silent = false) => {
+    const isEdit = bonuses.some((b) => b.id === bonus.id);
     const nowIso = new Date().toISOString();
     const record: BonusRecord = {...bonus, updatedAt: nowIso};
     setBonuses((prev) => {
@@ -2772,6 +3460,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     enqueueResult(await upsertRecordWithOutbox('bonuses', record));
     if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل مكافأة' : 'تسجيل مكافأة',
+        'الموظفون والعقود',
+        record.id,
+        `مكافأة ${record.bonusNumber} للموظف ${record.staffName} (${record.amount} ${record.currency})`,
+        undefined,
+        record.branchId
+      );
       notify(`تم حفظ المكافأة رقم ${record.bonusNumber} للموظف ${record.staffName}`);
     }
   };
@@ -2838,6 +3534,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setBonuses((prev) => prev.map((b) => (b.id === bonusId ? updated : b)));
     enqueueResult(await upsertRecordWithOutbox('bonuses', updated));
+    void recordUserActivity(
+      shouldDisburse ? 'اعتماد وصرف مكافأة' : 'اعتماد مكافأة',
+      'الموظفون والعقود',
+      bonusId,
+      `مكافأة ${found.bonusNumber} للموظف ${found.staffName} (${found.amount} ${found.currency})`,
+      undefined,
+      found.branchId
+    );
     notify(
       shouldDisburse && entry
         ? `تم اعتماد وصرف المكافأة ${found.bonusNumber} بسند صرف ${entry.voucherNumber}`
@@ -2851,13 +3555,23 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف المكافآت', 'error');
       return;
     }
+    const found = bonuses.find((b) => b.id === id);
     setBonuses((prev) => prev.filter((b) => b.id !== id));
     enqueueResult(await deleteRecordWithOutbox('bonuses', id));
+    void recordUserActivity(
+      'حذف مكافأة',
+      'الموظفون والعقود',
+      id,
+      `حذف المكافأة ${found?.bonusNumber || id}`,
+      undefined,
+      found?.branchId
+    );
     notify('تم حذف سجل المكافأة');
   };
 
   // --- Payroll Sheets CRUD + Approval/Disbursement ---
   const savePayroll = async (payroll: PayrollSheet, silent = false) => {
+    const isEdit = payrolls.some((p) => p.id === payroll.id);
     const nowIso = new Date().toISOString();
     const record: PayrollSheet = {...payroll, updatedAt: nowIso};
     setPayrolls((prev) => {
@@ -2866,6 +3580,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     });
     enqueueResult(await upsertRecordWithOutbox('payrolls', record));
     if (!silent) {
+      void recordUserActivity(
+        isEdit ? 'تعديل كشف مرتبات' : 'إنشاء كشف مرتبات',
+        'الموظفون والعقود',
+        record.id,
+        `كشف مرتبات ${record.payrollNumber} لشهر ${record.month} (${record.lines.length} مستفيد)`,
+        undefined,
+        record.branchScopeId !== 'ALL' ? record.branchScopeId : undefined
+      );
       notify(`تم حفظ كشف المرتبات ${record.payrollNumber}`);
     }
   };
@@ -2961,6 +3683,14 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
     };
     setPayrolls((prev) => prev.map((p) => (p.id === payrollId ? updated : p)));
     enqueueResult(await upsertRecordWithOutbox('payrolls', updated));
+    void recordUserActivity(
+      action === 'disburse' ? 'اعتماد وصرف كشف مرتبات' : 'اعتماد كشف مرتبات',
+      'الموظفون والعقود',
+      payrollId,
+      `كشف المرتبات ${found.payrollNumber} لشهر ${found.month}`,
+      undefined,
+      found.branchScopeId !== 'ALL' ? found.branchScopeId : undefined
+    );
     notify(
       action === 'disburse'
         ? `تم اعتماد وصرف كشف المرتبات ${found.payrollNumber} وترحيل سندات الصرف محاسبياً`
@@ -2973,8 +3703,17 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
       notify('ليس لديك صلاحية حذف كشوفات المرتبات', 'error');
       return;
     }
+    const found = payrolls.find((p) => p.id === id);
     setPayrolls((prev) => prev.filter((p) => p.id !== id));
     enqueueResult(await deleteRecordWithOutbox('payrolls', id));
+    void recordUserActivity(
+      'حذف كشف مرتبات',
+      'الموظفون والعقود',
+      id,
+      `حذف كشف المرتبات ${found?.payrollNumber || id}`,
+      undefined,
+      found && found.branchScopeId !== 'ALL' ? found.branchScopeId : undefined
+    );
     notify('تم حذف كشف المرتبات');
   };
 
@@ -3078,6 +3817,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         bonuses,
         payrolls,
         users,
+        activityLogs,
         currentUser,
         hasPermission,
         exchangeRates,
@@ -3112,6 +3852,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         deleteTrip,
         saveBooking,
         ensureBookingReceiptVoucher,
+        collectBookingRemainingVoucher,
         assignGeneralBookingToTrip,
         confirmPassengerArrival,
         applyBookingDiscount,
@@ -3119,6 +3860,7 @@ export const ErpProvider: React.FC<{children: React.ReactNode}> = ({children}) =
         deleteBooking,
         saveParcel,
         ensureParcelReceiptVoucher,
+        collectParcelRemainingVoucher,
         applyParcelDiscount,
         confirmParcelBranchArrival,
         recordParcelTempDropoff,

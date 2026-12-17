@@ -413,6 +413,7 @@
             "bonuses",
             "payrolls",
             "users",
+            "activityLogs",
             "exchangeRates",
             "settings"
           ],

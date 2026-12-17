@@ -76,8 +76,6 @@ export const SearchView: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<SearchCategory>('الكل');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
 
   const getBranchName = (id?: string) => branches.find((b) => b.id === id)?.name || id || '—';
 
@@ -418,9 +416,6 @@ export const SearchView: React.FC = () => {
 
     return allEvents.filter((item) => {
       if (selectedCategory !== 'الكل' && item.category !== selectedCategory) return false;
-      const itemDate = item.timestamp.slice(0, 10);
-      if (dateFrom && itemDate < dateFrom) return false;
-      if (dateTo && itemDate > dateTo) return false;
       if (terms.length === 0) return true;
       return terms.every(
         (t) =>
@@ -431,7 +426,7 @@ export const SearchView: React.FC = () => {
           item.dayAndDate.toLowerCase().includes(t)
       );
     });
-  }, [allEvents, query, selectedCategory, dateFrom, dateTo]);
+  }, [allEvents, query, selectedCategory]);
 
   const handleExportExcel = async () => {
     await exportTableToExcelRTL(
@@ -532,11 +527,17 @@ export const SearchView: React.FC = () => {
 
       {/* Search & Filter Panel */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-6">
-            <label className="block text-xs font-semibold text-[#0F2744] mb-1">
-              ابحث بالاسم، رقم الهاتف، رقم البوليصة/التذكرة، رقم الهوية، أو وصف العملية
-            </label>
+        <div className="grid grid-cols-1 gap-3 items-end">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="block text-xs font-semibold text-[#0F2744]">
+                ابحث بالاسم، رقم الهاتف، رقم البوليصة/التذكرة، رقم الهوية، أو وصف العملية
+              </label>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1D4ED8] text-[11px] font-semibold">
+                <CalendarDays className="w-3 h-3" />
+                <span>نطاق البحث: الفترة الكاملة (كافة السجلات والعمليات)</span>
+              </span>
+            </div>
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-3" />
               <input
@@ -556,25 +557,6 @@ export const SearchView: React.FC = () => {
                 </button>
               )}
             </div>
-          </div>
-
-          <div className="md:col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">من تاريخ</label>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              className="w-full h-10 rounded-md border border-slate-300 px-2.5 text-xs font-mono-num"
-            />
-          </div>
-          <div className="md:col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1">إلى تاريخ</label>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="w-full h-10 rounded-md border border-slate-300 px-2.5 text-xs font-mono-num"
-            />
           </div>
         </div>
 
@@ -597,14 +579,12 @@ export const SearchView: React.FC = () => {
               </button>
             );
           })}
-          {(dateFrom || dateTo || selectedCategory !== 'الكل' || query) && (
+          {(selectedCategory !== 'الكل' || query) && (
             <button
               type="button"
               onClick={() => {
                 setQuery('');
                 setSelectedCategory('الكل');
-                setDateFrom('');
-                setDateTo('');
               }}
               className="px-3 py-1.5 rounded-md text-xs font-semibold text-red-700 bg-red-50 border border-red-200 hover:bg-red-100"
             >

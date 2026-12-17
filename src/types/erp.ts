@@ -100,6 +100,9 @@ export interface TicketBooking {
   alightingBranchId?: string;
   receiptVoucherNumber?: string;
   receiptAccountingEntryId?: string;
+  alightingReceiptVoucherNumber?: string;
+  alightingReceiptAccountingEntryId?: string;
+  remainingCollectedAt?: string;
   originalFareAmount?: number;
   discountAmount?: number;
   discountReason?: string;
@@ -142,6 +145,7 @@ export interface Parcel {
   receiptAccountingEntryId?: string; // معرف القيد المحاسبي لسند القبض عند الإرسال
   deliveryReceiptVoucherNumber?: string; // رقم سند قبض التسليم (الدفع عند الاستلام / COD)
   deliveryReceiptAccountingEntryId?: string; // معرف القيد المحاسبي عند التسليم
+  remainingCollectedAt?: string;
   senderBranchId: string;
   receiverBranchId: string;
   tripId?: string;
@@ -555,11 +559,29 @@ export interface UserAccount {
   pinCode: string;
   passwordHash?: string;
   mustChangePassword?: boolean;
+  passwordUpdatedAt?: string;
+  passwordChangedBy?: string;
+  passwordLength?: number;
   role: UserRole;
   assignedBranchId: string; // 'ALL' or specific branchId
   permissions: PermissionKey[];
   isActive: boolean;
   lastLoginAt?: string;
+  updatedAt: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  userRole: UserRole;
+  branchId: string;
+  actionType: string;
+  module: string;
+  recordId?: string;
+  summary: string;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -595,6 +617,7 @@ export type CollectionName =
   | 'bonuses'
   | 'payrolls'
   | 'users'
+  | 'activityLogs'
   | 'exchangeRates'
   | 'settings';
 

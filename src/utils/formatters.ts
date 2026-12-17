@@ -231,6 +231,11 @@ export function formatPaymentDetailLabel(params: {
     return `نقدي (عند الإرسال: ${formatMoney(now, params.currency)} / عند الاستلام: ${formatMoney(rem, params.currency)})`;
   }
   if (mode === 'عند الركوب أو النزول') {
+    const now = Number(params.paidNowAmount) || 0;
+    const rem = Number(params.remainingAmount) || 0;
+    if (now > 0 || rem > 0) {
+      return `نقدي (عند الركوب: ${formatMoney(now, params.currency)} / عند النزول: ${formatMoney(rem, params.currency)})`;
+    }
     const timing = params.boardingAlightingTiming || 'عند الركوب';
     return `نقدي (${timing})`;
   }

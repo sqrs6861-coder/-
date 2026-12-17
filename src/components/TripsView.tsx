@@ -84,6 +84,7 @@ export const TripsView: React.FC = () => {
     saveBooking,
     applyBookingDiscount,
     ensureBookingReceiptVoucher,
+    collectBookingRemainingVoucher,
     assignGeneralBookingToTrip,
     confirmPassengerArrival,
     updateBookingStatus,
@@ -147,7 +148,7 @@ export const TripsView: React.FC = () => {
     driverName: '',
     driverPhone: '',
     totalSeats: 45,
-    baseFare: 35000,
+    baseFare: 0,
     currency: (settings.defaultCurrency || 'YER_NEW') as CurrencyCode,
     status: 'مجدولة' as TripStatus,
     notes: '',
@@ -176,12 +177,12 @@ export const TripsView: React.FC = () => {
     passengerPhone: '',
     passengerIdNumber: '',
     seatNumber: 1,
-    fareAmount: 35000,
+    fareAmount: 0,
     currency: (settings.defaultCurrency || 'YER_NEW') as CurrencyCode,
     paymentMethod: 'نقدي' as PaymentMethod,
     cashPaymentMode: 'نقدي بالكامل' as CashPaymentMode,
     boardingAlightingTiming: 'عند النزول' as 'عند الركوب' | 'عند النزول',
-    paidNowAmount: 35000,
+    paidNowAmount: 0,
     transferDestinationType: 'bank' as TransferDestinationType,
     transferTargetName: approvedBanks[0] || '',
     transferRef: '',
@@ -305,7 +306,7 @@ export const TripsView: React.FC = () => {
   const [custodyModalOpen, setCustodyModalOpen] = useState(false);
   const [custodyForm, setCustodyForm] = useState({
     branchId: scope !== 'ALL' ? scope : branches[0]?.id || 'br-mrb-hq',
-    openingAdvance: 50000,
+    openingAdvance: 0,
     currency: (settings.defaultCurrency || 'YER_NEW') as CurrencyCode,
     notes: '',
     autoVoucher: true,
@@ -335,7 +336,7 @@ export const TripsView: React.FC = () => {
       driverName: '',
       driverPhone: '',
       totalSeats: 45,
-      baseFare: 35000,
+      baseFare: 0,
       currency: settings.defaultCurrency || 'YER_NEW',
       status: 'مجدولة',
       notes: '',
@@ -433,7 +434,7 @@ export const TripsView: React.FC = () => {
         }
       }
     }
-    const baseFare = trip ? trip.baseFare : 30000;
+    const baseFare = trip ? trip.baseFare : 0;
     const cur = trip?.currency || settings.defaultCurrency || 'YER_NEW';
     setTicketForm({
       bookingType: mode,
@@ -467,6 +468,10 @@ export const TripsView: React.FC = () => {
 
   const openEditTicketModal = (b: TicketBooking) => {
     setEditingBookingId(b.id);
+    const normalizedCashMode: CashPaymentMode =
+      b.cashPaymentMode === 'عند الإرسال وعند الاستلام'
+        ? 'عند الركوب أو النزول'
+        : b.cashPaymentMode || 'نقدي بالكامل';
     setTicketForm({
       bookingType: b.bookingType || (b.tripId ? 'trip' : 'general'),
       tripId: b.tripId || trips[0]?.id || '',
@@ -479,7 +484,7 @@ export const TripsView: React.FC = () => {
       fareAmount: b.fareAmount,
       currency: b.currency,
       paymentMethod: normalizePaymentMethodLabel(b.paymentMethod),
-      cashPaymentMode: b.cashPaymentMode || 'نقدي بالكامل',
+      cashPaymentMode: normalizedCashMode,
       boardingAlightingTiming: b.boardingAlightingTiming || 'عند النزول',
       paidNowAmount: b.paidNowAmount ?? b.fareAmount,
       transferDestinationType: b.transferDestinationType || 'bank',
@@ -515,9 +520,6 @@ export const TripsView: React.FC = () => {
       if (ticketForm.cashPaymentMode === 'نقدي بالكامل') {
         paidNow = totalFare;
         remaining = 0;
-      } else if (ticketForm.cashPaymentMode === 'عند الإرسال وعند الاستلام') {
-        paidNow = Math.min(Math.max(Number(ticketForm.paidNowAmount) || 0, 0), totalFare);
-        remaining = Math.max(0, totalFare - paidNow);
       } else {
         paidNow = Math.min(Math.max(Number(ticketForm.paidNowAmount) || 0, 0), totalFare);
         remaining = Math.max(0, totalFare - paidNow);
@@ -562,7 +564,7 @@ export const TripsView: React.FC = () => {
       cashPaymentMode: method === 'نقدي' ? ticketForm.cashPaymentMode : undefined,
       boardingAlightingTiming:
         method === 'نقدي' && ticketForm.cashPaymentMode === 'عند الركوب أو النزول'
-          ? ticketForm.boardingAlightingTiming
+          ? 'عند النزول'
           : undefined,
       paidNowAmount: paidNow,
       remainingAmount: remaining,
@@ -579,7 +581,7 @@ export const TripsView: React.FC = () => {
     setTicketModalOpen(false);
     if (printMode === 'receipt' && canPrint) {
       const entry =
-        res.receiptEntry || (await ensureBookingReceiptVoucher(res.booking.id));
+        res.receiptEntry || (await ensureBookingReceiptVoucher(res.booking.id, 'initial'));
       if (entry) {
         setPrintRequest({
           kind: 'voucher',
@@ -603,15 +605,26 @@ export const TripsView: React.FC = () => {
   };
 
   const handlePrintBookingReceiptVoucher = async (booking: TicketBooking) => {
-    const entry = await ensureBookingReceiptVoucher(booking.id);
+    const entry = await ensureBookingReceiptVoucher(booking.id, 'initial');
     if (entry) {
       setPrintRequest({
         kind: 'voucher',
-        title: `سند قبض ${entry.voucherNumber} — ${booking.ticketNumber}`,
+        title: `سند قبض الركوب ${entry.voucherNumber} — ${booking.ticketNumber}`,
         recordId: entry.id,
       });
     } else {
-      notify('لا توجد مبالغ محصلة لهذا الحجز بعد (حجز آجل أو الدفع عند النزول)', 'warning');
+      notify('لا توجد دفعة مدفوعة عند الركوب — استخدم زر «سند قبض المتبقي» عند استلام المبلغ المتبقي', 'warning');
+    }
+  };
+
+  const handleCollectBookingRemainingVoucher = async (booking: TicketBooking) => {
+    const entry = await collectBookingRemainingVoucher(booking.id);
+    if (entry) {
+      setPrintRequest({
+        kind: 'voucher',
+        title: `سند قبض المتبقي ${entry.voucherNumber} — ${booking.ticketNumber}`,
+        recordId: entry.id,
+      });
     }
   };
 
@@ -703,7 +716,7 @@ export const TripsView: React.FC = () => {
     if (!selectedTrip) return;
     setCustodyForm({
       branchId: scope !== 'ALL' ? scope : selectedTrip.originBranchId,
-      openingAdvance: 50000,
+      openingAdvance: 0,
       currency: selectedTrip.currency,
       notes: `عهدة الرحلة ${selectedTrip.tripNumber} (${selectedTrip.routeLabel})`,
       autoVoucher: true,
@@ -1115,14 +1128,26 @@ export const TripsView: React.FC = () => {
                         )}
                         {canPrint && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() => void handlePrintBookingReceiptVoucher(gb)}
-                              title="طباعة سند القبض"
-                              className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
-                            >
-                              سند قبض
-                            </button>
+                            {(gb.paidNowAmount ?? 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handlePrintBookingReceiptVoucher(gb)}
+                                title="طباعة سند قبض المدفوع عند الحجز/الركوب"
+                                className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
+                              >
+                                {(gb.remainingAmount ?? 0) > 0 ? 'سند قبض الركوب' : 'سند قبض'}
+                              </button>
+                            )}
+                            {(gb.remainingAmount ?? 0) > 0 && gb.status !== 'ملغي' && (
+                              <button
+                                type="button"
+                                onClick={() => void handleCollectBookingRemainingVoucher(gb)}
+                                title="قطع وطباعة سند قبض بالمبلغ المتبقي عند النزول فقط"
+                                className="px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[10px] font-bold whitespace-nowrap"
+                              >
+                                سند قبض المتبقي ({formatMoney(gb.remainingAmount ?? 0, gb.currency)})
+                              </button>
+                            )}
                             <button
                               onClick={() =>
                                 setPrintRequest({
@@ -1677,14 +1702,26 @@ export const TripsView: React.FC = () => {
                             )}
                             {canPrint && (
                               <>
-                                <button
-                                  type="button"
-                                  onClick={() => void handlePrintBookingReceiptVoucher(b)}
-                                  title="طباعة سند القبض"
-                                  className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
-                                >
-                                  سند قبض
-                                </button>
+                                {(b.paidNowAmount ?? 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handlePrintBookingReceiptVoucher(b)}
+                                    title="طباعة سند قبض المدفوع عند الركوب"
+                                    className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
+                                  >
+                                    {(b.remainingAmount ?? 0) > 0 ? 'سند قبض الركوب' : 'سند قبض'}
+                                  </button>
+                                )}
+                                {(b.remainingAmount ?? 0) > 0 && b.status !== 'ملغي' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCollectBookingRemainingVoucher(b)}
+                                    title="قطع وطباعة سند قبض بالمبلغ المتبقي عند النزول فقط"
+                                    className="px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[10px] font-bold whitespace-nowrap"
+                                  >
+                                    سند قبض المتبقي ({formatMoney(b.remainingAmount ?? 0, b.currency)})
+                                  </button>
+                                )}
                                 <button
                                   onClick={() =>
                                     setPrintRequest({
@@ -2921,8 +2958,6 @@ export const TripsView: React.FC = () => {
                                 ? 0
                                 : pm === 'تحويل' || ticketForm.cashPaymentMode === 'نقدي بالكامل'
                                 ? ticketForm.fareAmount
-                                : pm === 'نقدي' && ticketForm.cashPaymentMode === 'عند الركوب أو النزول'
-                                ? 0
                                 : ticketForm.paidNowAmount;
                             setTicketForm({
                               ...ticketForm,
@@ -2944,9 +2979,13 @@ export const TripsView: React.FC = () => {
 
                   {ticketForm.paymentMethod === 'نقدي' && (
                     <div className="space-y-2">
-                      <label className="block font-semibold text-slate-700">تفاصيل الدفع النقدي</label>
+                      <label className="block font-semibold text-slate-700">تفاصيل الدفع النقدي للراكب</label>
                       <select
-                        value={ticketForm.cashPaymentMode}
+                        value={
+                          ticketForm.cashPaymentMode === 'عند الإرسال وعند الاستلام'
+                            ? 'عند الركوب أو النزول'
+                            : ticketForm.cashPaymentMode
+                        }
                         onChange={(e) => {
                           const mode = e.target.value as CashPaymentMode;
                           setTicketForm({
@@ -2955,22 +2994,19 @@ export const TripsView: React.FC = () => {
                             paidNowAmount:
                               mode === 'نقدي بالكامل'
                                 ? ticketForm.fareAmount
-                                : mode === 'عند الركوب أو النزول'
-                                ? 0
-                                : Math.round(ticketForm.fareAmount / 2),
+                                : Math.min(ticketForm.paidNowAmount || 0, ticketForm.fareAmount),
                           });
                         }}
                         className="w-full h-9 rounded border border-slate-300 bg-white px-2.5"
                       >
                         <option value="نقدي بالكامل">نقدي بالكامل</option>
-                        <option value="عند الإرسال وعند الاستلام">مبلغ عند الإرسال ومبلغ عند الاستلام</option>
-                        <option value="عند الركوب أو النزول">مبلغ عند الركوب أو عند نزول الراكب</option>
+                        <option value="عند الركوب أو النزول">مبلغ عند الركوب ومبلغ عند النزول</option>
                       </select>
 
-                      {ticketForm.cashPaymentMode === 'عند الإرسال وعند الاستلام' && (
-                        <div className="grid grid-cols-2 gap-2">
+                      {ticketForm.cashPaymentMode !== 'نقدي بالكامل' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div>
-                            <label className="block font-semibold text-slate-700 mb-1">المدفوع عند الإرسال/الحجز</label>
+                            <label className="block font-semibold text-slate-700 mb-1">المبلغ المدفوع عند الركوب</label>
                             <NumericInput
                               min={0}
                               max={ticketForm.fareAmount}
@@ -2981,44 +3017,12 @@ export const TripsView: React.FC = () => {
                             />
                           </div>
                           <div>
-                            <label className="block font-semibold text-slate-700 mb-1">المتبقي عند الاستلام</label>
+                            <label className="block font-semibold text-slate-700 mb-1">المتبقي عند النزول</label>
                             <input
                               type="text"
                               readOnly
-                              value={formatMoney(Math.max(0, ticketForm.fareAmount - ticketForm.paidNowAmount), ticketForm.currency)}
+                              value={formatMoney(Math.max(0, ticketForm.fareAmount - Math.min(ticketForm.paidNowAmount, ticketForm.fareAmount)), ticketForm.currency)}
                               className="w-full h-9 rounded border border-slate-200 bg-slate-100 px-2.5 font-mono-num font-bold"
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {ticketForm.cashPaymentMode === 'عند الركوب أو النزول' && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block font-semibold text-slate-700 mb-1">توقيت التحصيل</label>
-                            <select
-                              value={ticketForm.boardingAlightingTiming}
-                              onChange={(e) =>
-                                setTicketForm({
-                                  ...ticketForm,
-                                  boardingAlightingTiming: e.target.value as 'عند الركوب' | 'عند النزول',
-                                })
-                              }
-                              className="w-full h-9 rounded border border-slate-300 bg-white px-2"
-                            >
-                              <option value="عند الركوب">عند الركوب</option>
-                              <option value="عند النزول">عند نزول الراكب</option>
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block font-semibold text-slate-700 mb-1">دفعة مقدمة الآن (إن وجدت)</label>
-                            <NumericInput
-                              min={0}
-                              max={ticketForm.fareAmount}
-                              step="any"
-                              value={ticketForm.paidNowAmount}
-                              onValueChange={(val) => setTicketForm({...ticketForm, paidNowAmount: val})}
-                              className="w-full h-9 rounded border border-slate-300 bg-white px-2.5 font-mono-num text-right"
                             />
                           </div>
                         </div>
@@ -3214,7 +3218,7 @@ export const TripsView: React.FC = () => {
               driverName,
               driverPhone: normalizeExcelString(cells.driverPhone) || driverMatch?.phone || '',
               totalSeats: Math.max(1, Math.round(parseExcelNumber(cells.totalSeats, 45))),
-              baseFare: Math.max(0, parseExcelNumber(cells.baseFare, 35000)),
+              baseFare: Math.max(0, parseExcelNumber(cells.baseFare, 0)),
               currency: cur,
               status,
               notes: normalizeExcelString(cells.notes),
@@ -3332,7 +3336,7 @@ export const TripsView: React.FC = () => {
               exchangeRateToYer: rate,
               paymentMethod: method,
               cashPaymentMode:
-                method === 'نقدي' ? (remaining > 0 ? 'عند الإرسال وعند الاستلام' : 'نقدي بالكامل') : undefined,
+                method === 'نقدي' ? (remaining > 0 ? 'عند الركوب أو النزول' : 'نقدي بالكامل') : undefined,
               paidNowAmount: paidNow,
               remainingAmount: remaining,
               status,

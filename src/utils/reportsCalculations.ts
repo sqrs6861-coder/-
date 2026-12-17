@@ -115,9 +115,11 @@ function getBookingPaidNow(b: TicketBooking): number {
 }
 
 function getBookingCollectedTotal(b: TicketBooking): number {
-  if (b.paymentMethod === 'آجل') return 0;
   const paidNow = getBookingPaidNow(b);
-  const alightingCollected = b.alightingConfirmed ? b.remainingAmount || 0 : 0;
+  const alightingCollected =
+    b.alightingConfirmed && (b.paymentMethod !== 'آجل' || Boolean(b.remainingCollectedAt))
+      ? b.remainingAmount || 0
+      : 0;
   return Math.min(b.fareAmount, paidNow + alightingCollected);
 }
 
@@ -915,10 +917,10 @@ export function buildBranchesPeriodReport(params: {
           b.currency === cur &&
           b.status !== 'ملغي' &&
           b.alightingConfirmed &&
-          inDateRange(b.alightingConfirmedAt, startDate, endDate) &&
+          inDateRange(b.remainingCollectedAt || b.alightingConfirmedAt, startDate, endDate) &&
           (b.alightingBranchId || b.destinationBranchId) === branch.id &&
           (b.remainingAmount || 0) > 0 &&
-          b.paymentMethod !== 'آجل'
+          (b.paymentMethod !== 'آجل' || Boolean(b.remainingCollectedAt))
       );
       const alightingRevenue = alightingCollected.reduce((s, b) => s + (b.remainingAmount || 0), 0);
       c.ticketRevenue = paidNowTickets + alightingRevenue;
@@ -1652,10 +1654,10 @@ export function buildFinancialAccountingReports(params: {
 
     if (
       b.alightingConfirmed &&
-      inDateRange(b.alightingConfirmedAt, startDate, endDate) &&
+      inDateRange(b.remainingCollectedAt || b.alightingConfirmedAt, startDate, endDate) &&
       matchesBranch(b.alightingBranchId || b.destinationBranchId) &&
       (b.remainingAmount || 0) > 0 &&
-      b.paymentMethod !== 'آجل'
+      (b.paymentMethod !== 'آجل' || Boolean(b.remainingCollectedAt))
     ) {
       const rem = b.remainingAmount || 0;
       if (isTransfer) {
@@ -1667,12 +1669,11 @@ export function buildFinancialAccountingReports(params: {
 
     // Receivables up to endDate
     if (b.createdAt.slice(0, 10) <= endDate && matchesBranch(b.branchId)) {
-      const unpaidAmount =
-        b.paymentMethod === 'آجل'
-          ? b.fareAmount
-          : b.alightingConfirmed
-          ? 0
-          : b.remainingAmount || 0;
+      const unpaidAmount = b.alightingConfirmed
+        ? 0
+        : b.paymentMethod === 'آجل'
+        ? b.fareAmount
+        : b.remainingAmount || 0;
       if (unpaidAmount > 0) {
         cashByCurrency[b.currency].receivablesTotal += unpaidAmount;
         const {days, bucket} = computeAging(b.createdAt);
@@ -1851,12 +1852,11 @@ export function buildFinancialAccountingReports(params: {
         if (isTransfer) bsByCurrency[b.currency].bankAndTransferBalances += paidNow;
         else bsByCurrency[b.currency].cashAndBoxesNet += paidNow;
       }
-      const unpaidAmount =
-        b.paymentMethod === 'آجل'
-          ? b.fareAmount
-          : b.alightingConfirmed
-          ? 0
-          : b.remainingAmount || 0;
+      const unpaidAmount = b.alightingConfirmed
+        ? 0
+        : b.paymentMethod === 'آجل'
+        ? b.fareAmount
+        : b.remainingAmount || 0;
       if (unpaidAmount > 0) {
         bsByCurrency[b.currency].customerReceivables += unpaidAmount;
       }
@@ -1864,10 +1864,10 @@ export function buildFinancialAccountingReports(params: {
 
     if (
       b.alightingConfirmed &&
-      (b.alightingConfirmedAt || b.updatedAt).slice(0, 10) <= endDate &&
+      (b.remainingCollectedAt || b.alightingConfirmedAt || b.updatedAt).slice(0, 10) <= endDate &&
       matchesBranch(b.alightingBranchId || b.destinationBranchId) &&
       (b.remainingAmount || 0) > 0 &&
-      b.paymentMethod !== 'آجل'
+      (b.paymentMethod !== 'آجل' || Boolean(b.remainingCollectedAt))
     ) {
       const rem = b.remainingAmount || 0;
       if (isTransfer) bsByCurrency[b.currency].bankAndTransferBalances += rem;

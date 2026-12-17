@@ -82,6 +82,7 @@ export const ParcelsView: React.FC = () => {
     saveParcel,
     applyParcelDiscount,
     ensureParcelReceiptVoucher,
+    collectParcelRemainingVoucher,
     confirmParcelBranchArrival,
     recordParcelTempDropoff,
     updateParcelStatus,
@@ -186,14 +187,14 @@ export const ParcelsView: React.FC = () => {
     parcelType: 'بضائع / طرد تجاري',
     description: '',
     quantity: 1,
-    weightKg: 2,
-    shippingFee: 15000,
+    weightKg: 1,
+    shippingFee: 0,
     codAmount: 0,
     currency: (settings.defaultCurrency || 'YER_NEW') as CurrencyCode,
     paymentMethod: 'نقدي' as PaymentMethod,
     cashPaymentMode: 'نقدي بالكامل' as CashPaymentMode,
     boardingAlightingTiming: 'عند النزول' as 'عند الركوب' | 'عند النزول',
-    paidAtSendAmount: 15000,
+    paidAtSendAmount: 0,
     transferDestinationType: 'bank' as TransferDestinationType,
     transferTargetName: approvedBanks[0] || '',
     transferRef: '',
@@ -251,14 +252,14 @@ export const ParcelsView: React.FC = () => {
       parcelType: 'طرد تجاري / قطع غيار',
       description: '',
       quantity: 1,
-      weightKg: 2,
-      shippingFee: 15000,
+      weightKg: 1,
+      shippingFee: 0,
       codAmount: 0,
       currency: settings.defaultCurrency || 'YER_NEW',
       paymentMethod: 'نقدي',
       cashPaymentMode: 'نقدي بالكامل',
       boardingAlightingTiming: 'عند النزول',
-      paidAtSendAmount: 15000,
+      paidAtSendAmount: 0,
       transferDestinationType: 'bank',
       transferTargetName: approvedBanks[0] || '',
       transferRef: '',
@@ -269,6 +270,10 @@ export const ParcelsView: React.FC = () => {
 
   const openEditParcel = (p: Parcel) => {
     setEditingParcelId(p.id);
+    const normalizedCashMode: CashPaymentMode =
+      p.cashPaymentMode === 'عند الركوب أو النزول'
+        ? 'عند الإرسال وعند الاستلام'
+        : p.cashPaymentMode || 'نقدي بالكامل';
     setForm({
       parcelVoucherNumber: p.parcelVoucherNumber || '',
       receiptVoucherNumber: p.receiptVoucherNumber || '',
@@ -287,8 +292,8 @@ export const ParcelsView: React.FC = () => {
       codAmount: p.codAmount,
       currency: p.currency,
       paymentMethod: normalizePaymentMethodLabel(p.paymentMethod || 'نقدي'),
-      cashPaymentMode: p.cashPaymentMode || 'نقدي بالكامل',
-      boardingAlightingTiming: p.boardingAlightingTiming || 'عند النزول',
+      cashPaymentMode: normalizedCashMode,
+      boardingAlightingTiming: 'عند النزول',
       paidAtSendAmount: p.paidAtSendAmount ?? p.shippingFee,
       transferDestinationType: p.transferDestinationType || 'bank',
       transferTargetName: p.transferTargetName || approvedBanks[0] || '',
@@ -362,10 +367,7 @@ export const ParcelsView: React.FC = () => {
       paymentType,
       paymentMethod: form.paymentMethod,
       cashPaymentMode: form.paymentMethod === 'نقدي' ? form.cashPaymentMode : undefined,
-      boardingAlightingTiming:
-        form.paymentMethod === 'نقدي' && form.cashPaymentMode === 'عند الركوب أو النزول'
-          ? form.boardingAlightingTiming
-          : undefined,
+      boardingAlightingTiming: undefined,
       paidAtSendAmount: paidAtSend,
       dueAtReceiveAmount: dueAtReceive,
       transferDestinationType:
@@ -391,7 +393,7 @@ export const ParcelsView: React.FC = () => {
     setDetailParcelId(res.parcel.id);
     if (printMode === 'receipt' && canPrint) {
       const entry =
-        res.receiptEntry || (await ensureParcelReceiptVoucher(res.parcel.id));
+        res.receiptEntry || (await ensureParcelReceiptVoucher(res.parcel.id, 'send'));
       if (entry) {
         setPrintRequest({
           kind: 'voucher',
@@ -415,15 +417,26 @@ export const ParcelsView: React.FC = () => {
   };
 
   const handlePrintParcelReceiptVoucher = async (parcel: Parcel) => {
-    const entry = await ensureParcelReceiptVoucher(parcel.id);
+    const entry = await ensureParcelReceiptVoucher(parcel.id, 'send');
     if (entry) {
       setPrintRequest({
         kind: 'voucher',
-        title: `سند قبض ${entry.voucherNumber} — طرد ${parcel.trackingNumber}`,
+        title: `سند قبض الإرسال ${entry.voucherNumber} — طرد ${parcel.trackingNumber}`,
         recordId: entry.id,
       });
     } else {
-      notify('لا توجد مبالغ محصلة لهذا الطرد بعد (آجل أو الدفع عند الاستلام لم يسلّم)', 'warning');
+      notify('لا توجد دفعة مدفوعة عند الإرسال لهذا الطرد — استخدم زر «سند قبض المتبقي» عند التحصيل', 'warning');
+    }
+  };
+
+  const handleCollectParcelRemainingVoucher = async (parcel: Parcel) => {
+    const entry = await collectParcelRemainingVoucher(parcel.id);
+    if (entry) {
+      setPrintRequest({
+        kind: 'voucher',
+        title: `سند قبض المتبقي ${entry.voucherNumber} — طرد ${parcel.trackingNumber}`,
+        recordId: entry.id,
+      });
     }
   };
 
@@ -896,14 +909,26 @@ export const ParcelsView: React.FC = () => {
                           )}
                           {canPrint && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => void handlePrintParcelReceiptVoucher(p)}
-                                title="طباعة سند القبض"
-                                className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
-                              >
-                                سند قبض
-                              </button>
+                              {(p.paidAtSendAmount ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePrintParcelReceiptVoucher(p)}
+                                  title="طباعة سند قبض المدفوع عند الإرسال"
+                                  className="px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-[10px] font-bold whitespace-nowrap"
+                                >
+                                  {(p.dueAtReceiveAmount ?? 0) > 0 ? 'سند قبض الإرسال' : 'سند قبض'}
+                                </button>
+                              )}
+                              {(p.dueAtReceiveAmount ?? 0) > 0 && p.status !== 'مرتجع/معلق' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCollectParcelRemainingVoucher(p)}
+                                  title="قطع وطباعة سند قبض بالمبلغ المتبقي غير المدفوع فقط"
+                                  className="px-2 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-[10px] font-bold whitespace-nowrap"
+                                >
+                                  سند قبض المتبقي ({formatMoney(p.dueAtReceiveAmount ?? 0, p.currency)})
+                                </button>
+                              )}
                               <button
                                 onClick={() =>
                                   setPrintRequest({
@@ -1087,14 +1112,26 @@ export const ParcelsView: React.FC = () => {
               )}
               {canPrint && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => void handlePrintParcelReceiptVoucher(detailParcel)}
-                    className="px-3 py-1.5 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    <span>طباعة سند القبض</span>
-                  </button>
+                  {(detailParcel.paidAtSendAmount ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePrintParcelReceiptVoucher(detailParcel)}
+                      className="px-3 py-1.5 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{(detailParcel.dueAtReceiveAmount ?? 0) > 0 ? 'سند قبض الإرسال' : 'طباعة سند القبض'}</span>
+                    </button>
+                  )}
+                  {(detailParcel.dueAtReceiveAmount ?? 0) > 0 && detailParcel.status !== 'مرتجع/معلق' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCollectParcelRemainingVoucher(detailParcel)}
+                      className="px-3 py-1.5 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-semibold inline-flex items-center gap-1"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>سند قبض المتبقي ({formatMoney(detailParcel.dueAtReceiveAmount ?? 0, detailParcel.currency)})</span>
+                    </button>
+                  )}
                   <button
                     onClick={() =>
                       setPrintRequest({
@@ -1736,8 +1773,6 @@ export const ParcelsView: React.FC = () => {
                                 ? 0
                                 : pm === 'تحويل' || form.cashPaymentMode === 'نقدي بالكامل'
                                 ? form.shippingFee
-                                : form.cashPaymentMode === 'عند الركوب أو النزول'
-                                ? 0
                                 : form.paidAtSendAmount;
                             setForm({
                               ...form,
@@ -1759,9 +1794,13 @@ export const ParcelsView: React.FC = () => {
 
                   {form.paymentMethod === 'نقدي' && (
                     <div className="space-y-2">
-                      <label className="block font-semibold text-slate-700">تفاصيل الدفع النقدي</label>
+                      <label className="block font-semibold text-slate-700">تفاصيل الدفع النقدي للطرد</label>
                       <select
-                        value={form.cashPaymentMode}
+                        value={
+                          form.cashPaymentMode === 'عند الركوب أو النزول'
+                            ? 'عند الإرسال وعند الاستلام'
+                            : form.cashPaymentMode
+                        }
                         onChange={(e) => {
                           const mode = e.target.value as CashPaymentMode;
                           setForm({
@@ -1770,22 +1809,19 @@ export const ParcelsView: React.FC = () => {
                             paidAtSendAmount:
                               mode === 'نقدي بالكامل'
                                 ? form.shippingFee
-                                : mode === 'عند الركوب أو النزول'
-                                ? 0
-                                : Math.round(form.shippingFee / 2),
+                                : Math.min(form.paidAtSendAmount || 0, form.shippingFee),
                           });
                         }}
                         className="w-full h-9 rounded border border-slate-300 bg-white px-2.5"
                       >
                         <option value="نقدي بالكامل">نقدي بالكامل (مدفوع مسبقاً)</option>
-                        <option value="عند الإرسال وعند الاستلام">مبلغ عند الإرسال ومبلغ عند الاستلام</option>
-                        <option value="عند الركوب أو النزول">مبلغ عند الركوب أو عند نزول الراكب</option>
+                        <option value="عند الإرسال وعند الاستلام">مبلغ عند الإرسال والمتبقي عند الاستلام</option>
                       </select>
 
                       {form.cashPaymentMode !== 'نقدي بالكامل' && (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <div>
-                            <label className="block font-semibold text-slate-700 mb-1">المدفوع الآن عند الإرسال</label>
+                            <label className="block font-semibold text-slate-700 mb-1">المبلغ المدفوع عند الإرسال</label>
                             <NumericInput
                               min={0}
                               max={form.shippingFee}
@@ -1796,11 +1832,11 @@ export const ParcelsView: React.FC = () => {
                             />
                           </div>
                           <div>
-                            <label className="block font-semibold text-slate-700 mb-1">المتبقي عند الاستلام/التسليم</label>
+                            <label className="block font-semibold text-slate-700 mb-1">المتبقي عند الاستلام</label>
                             <input
                               type="text"
                               readOnly
-                              value={formatMoney(Math.max(0, form.shippingFee - form.paidAtSendAmount) + (Number(form.codAmount) || 0), form.currency)}
+                              value={formatMoney(Math.max(0, form.shippingFee - Math.min(form.paidAtSendAmount, form.shippingFee)) + (Number(form.codAmount) || 0), form.currency)}
                               className="w-full h-9 rounded border border-slate-200 bg-slate-100 px-2.5 font-mono-num font-bold"
                             />
                           </div>

@@ -101,6 +101,7 @@ service cloud.firestore {
         'bonuses',
         'payrolls',
         'users',
+        'activityLogs',
         'exchangeRates',
         'settings'
       ];

@@ -1,5 +1,6 @@
 import type {
   AccountingEntry,
+  ActivityLogEntry,
   AppSettings,
   BonusRecord,
   Branch,
@@ -39,7 +40,7 @@ import {normalizeExchangeRates} from '../utils/formatters';
 import {hashUserPassword, INITIAL_ONBOARDING_PASSWORD} from '../utils/passwordUtils';
 
 const DB_NAME = 'salim_transport_erp_v1';
-const DB_VERSION = 12;
+const DB_VERSION = 13;
 
 const STORES: Array<CollectionName | 'syncQueue'> = [
   'branches',
@@ -55,6 +56,7 @@ const STORES: Array<CollectionName | 'syncQueue'> = [
   'bonuses',
   'payrolls',
   'users',
+  'activityLogs',
   'exchangeRates',
   'settings',
   'syncQueue',
@@ -74,6 +76,7 @@ export interface FullAppSnapshot {
   bonuses: BonusRecord[];
   payrolls: PayrollSheet[];
   users: UserAccount[];
+  activityLogs: ActivityLogEntry[];
   exchangeRates: ExchangeRates;
   settings: AppSettings;
   syncQueue: SyncQueueItem[];
@@ -352,6 +355,7 @@ function getSeedFallbackSnapshot(): FullAppSnapshot {
     bonuses: [],
     payrolls: [],
     users: SEED_USERS,
+    activityLogs: [],
     exchangeRates: SEED_EXCHANGE_RATES,
     settings: SEED_SETTINGS,
     syncQueue: [],
@@ -384,6 +388,7 @@ export async function initializeAndLoadSnapshot(): Promise<FullAppSnapshot> {
       await clearAndSeedStore(db, 'bonuses', []);
       await clearAndSeedStore(db, 'payrolls', []);
       await clearAndSeedStore(db, 'users', SEED_USERS);
+      await clearAndSeedStore(db, 'activityLogs', []);
       await clearAndSeedStore(db, 'exchangeRates', [{key: 'rates', ...SEED_EXCHANGE_RATES}]);
       await clearAndSeedStore(db, 'settings', [SEED_SETTINGS]);
       await clearAndSeedStore(db, 'syncQueue', []);
@@ -419,6 +424,7 @@ async function readSnapshotFromDB(db: IDBDatabase): Promise<FullAppSnapshot> {
     bonuses,
     payrolls,
     users,
+    activityLogs,
     ratesList,
     settingsList,
     syncQueue,
@@ -436,6 +442,7 @@ async function readSnapshotFromDB(db: IDBDatabase): Promise<FullAppSnapshot> {
     getAllFromStore<BonusRecord>(db, 'bonuses'),
     getAllFromStore<PayrollSheet>(db, 'payrolls'),
     getAllFromStore<UserAccount>(db, 'users'),
+    getAllFromStore<ActivityLogEntry>(db, 'activityLogs'),
     getAllFromStore<ExchangeRates & {key: string}>(db, 'exchangeRates'),
     getAllFromStore<AppSettings>(db, 'settings'),
     getAllFromStore<SyncQueueItem>(db, 'syncQueue'),
@@ -480,6 +487,7 @@ async function readSnapshotFromDB(db: IDBDatabase): Promise<FullAppSnapshot> {
     bonuses,
     payrolls,
     users: users.length > 0 ? users : SEED_USERS,
+    activityLogs,
     exchangeRates,
     settings,
     syncQueue,
@@ -699,6 +707,7 @@ const SYNCED_ENTITY_COLLECTIONS = [
   'bonuses',
   'payrolls',
   'users',
+  'activityLogs',
 ] as const;
 
 type SyncedEntityCollection = (typeof SYNCED_ENTITY_COLLECTIONS)[number];
@@ -721,6 +730,7 @@ export function snapshotToServerCollections(
     bonuses: (snapshot.bonuses || []).map((r) => ({...r})),
     payrolls: (snapshot.payrolls || []).map((r) => ({...r})),
     users: snapshot.users.map((r) => ({...r})),
+    activityLogs: (snapshot.activityLogs || []).map((r) => ({...r})),
     exchangeRates: [{id: 'rates', ...snapshot.exchangeRates}],
     settings: [
       {
@@ -1272,6 +1282,9 @@ export async function restoreFullSnapshot(snapshot: Partial<FullAppSnapshot>): P
       });
       await clearAndSeedStore(db, 'users', sanitizedUsers);
     }
+    if (Array.isArray(snapshot.activityLogs)) {
+      await clearAndSeedStore(db, 'activityLogs', snapshot.activityLogs);
+    }
     if (snapshot.exchangeRates && typeof snapshot.exchangeRates === 'object') {
       await clearAndSeedStore(db, 'exchangeRates', [{key: 'rates', ...snapshot.exchangeRates}]);
     }
@@ -1301,6 +1314,7 @@ export async function zeroOperationalStores(options?: {
       clearAndSeedStore(db, 'violations', []),
       clearAndSeedStore(db, 'bonuses', []),
       clearAndSeedStore(db, 'payrolls', []),
+      clearAndSeedStore(db, 'activityLogs', []),
       clearAndSeedStore(db, 'syncQueue', []),
     ]);
 
@@ -1426,6 +1440,7 @@ export async function resetToSeedData(): Promise<FullAppSnapshot> {
     bonuses: [],
     payrolls: [],
     users: SEED_USERS,
+    activityLogs: [],
     exchangeRates: SEED_EXCHANGE_RATES,
     settings: {
       ...SEED_SETTINGS,

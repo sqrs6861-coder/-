@@ -9,7 +9,7 @@ import {PWAInstallButton} from './PWAInstallControl';
 export const LoginScreen: React.FC = () => {
   const {users, staff, branches, settings, loginWithCredentials} = useErp();
 
-  const [identifier, setIdentifier] = useState('salim');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -44,7 +44,7 @@ export const LoginScreen: React.FC = () => {
     try {
       const res = await loginWithCredentials(identifier, password);
       if (!res.ok) {
-        setErrorMsg(res.error || 'تعذر تسجيل الدخول — تحقق من البيانات');
+        setErrorMsg(res.error || 'تعذر تسجيل الدخول — تحقق من رقم الجوال وكلمة المرور');
       }
     } finally {
       setSubmitting(false);
@@ -57,12 +57,12 @@ export const LoginScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F6F9] flex flex-col justify-center py-8 px-4 sm:px-6">
+    <div className="min-h-screen bg-[#F4F6F9] flex flex-col justify-center py-4 sm:py-8 px-3 sm:px-6">
       <div className="max-w-4xl w-full mx-auto space-y-5">
         {/* Main Login Card */}
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden grid grid-cols-1 lg:grid-cols-12">
           {/* Right / Brand & Policy Panel (RTL) */}
-          <div className="lg:col-span-5 bg-[#0F2744] text-white p-6 flex flex-col justify-between space-y-5">
+          <div className="lg:col-span-5 bg-[#0F2744] text-white p-5 sm:p-6 flex flex-col justify-between space-y-4 sm:space-y-5">
             <div className="space-y-4">
               <div className="bg-white rounded-lg overflow-hidden border border-white/20 shadow-sm">
                 <img
@@ -71,7 +71,7 @@ export const LoginScreen: React.FC = () => {
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
                   }}
-                  className="w-full h-32 object-contain bg-white"
+                  className="w-full h-28 sm:h-32 object-contain bg-white"
                 />
               </div>
               <div className="flex items-center gap-3">
@@ -94,9 +94,9 @@ export const LoginScreen: React.FC = () => {
                   <span>ضوابط الدخول والأمان المعتمدة</span>
                 </div>
                 <ul className="space-y-2 text-[11px] text-slate-200 leading-relaxed">
-                  <li>• يرتبط كل موظف وإداري بحساب شخصي وصلاحيات محددة وفق نطاق فرعه.</li>
-                  <li>• يُمنع مشاركة اسم المستخدم أو كلمة المرور أو العمل بحساب موظف آخر.</li>
-                  <li>• كلمة المرور الأولية للجميع هي <strong className="font-mono-num text-amber-300">12345</strong> ويُنصح بتغييرها بعد الدخول.</li>
+                  <li>• الدخول المعتمد للموظفين والإدارة يتم برقم الجوال المسجل في النظام وكلمة المرور.</li>
+                  <li>• عند أول دخول بكلمة المرور الأولية (<strong className="font-mono-num text-amber-300">12345</strong>)، يُلزم النظام بتعيين كلمة مرور شخصية جديدة فوراً.</li>
+                  <li>• تتم المزامنة وتوثيق كافة العمليات تلقائياً لدى مالك النظام.</li>
                 </ul>
               </div>
             </div>
@@ -112,15 +112,15 @@ export const LoginScreen: React.FC = () => {
           </div>
 
           {/* Left / Login Form */}
-          <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-center space-y-5">
+          <div className="lg:col-span-7 p-5 sm:p-8 flex flex-col justify-center space-y-5">
             <div>
               <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D4ED8] mb-1">
                 <Lock className="w-3.5 h-3.5" />
                 <span>بوابة الدخول الموحدة للموظفين والإدارة</span>
               </div>
-              <h2 className="font-display font-bold text-xl text-[#0F2744]">تسجيل الدخول إلى النظام</h2>
+              <h2 className="font-display font-bold text-xl text-[#0F2744]">تسجيل الدخول برقم الجوال</h2>
               <p className="text-xs text-slate-600 mt-1">
-                يمكن لأي موظف أو مستخدم الدخول برقم الجوال وكلمة المرور مباشرة (دون الحاجة لبريد إلكتروني) أو باسم المستخدم / الرقم الوظيفي.
+                أدخل رقم الجوال المسجل في بيانات المستخدمين وكلمة المرور الخاصة بك للدخول المباشر.
               </p>
             </div>
 
@@ -133,17 +133,17 @@ export const LoginScreen: React.FC = () => {
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  رقم الجوال أو اسم المستخدم أو الرقم الوظيفي
+                  رقم الجوال المسجل في النظام
                 </label>
                 <div className="relative">
                   <input
-                    type="text"
+                    type="tel"
                     required
-                    autoComplete="username"
+                    autoComplete="tel"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="مثال: 777410001 أو 0777410001 أو salim أو EMP-001"
-                    className="w-full h-11 rounded-lg border border-slate-300 px-3.5 text-sm font-semibold text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                    placeholder="أدخل رقم الجوال (مثال: 777410001)"
+                    className="w-full h-11 rounded-lg border border-slate-300 px-3.5 text-sm font-mono-num font-semibold text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
                   />
                 </div>
               </div>
@@ -157,7 +157,7 @@ export const LoginScreen: React.FC = () => {
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="أدخل كلمة المرور (الأولية: 12345)"
+                    placeholder="أدخل كلمة المرور"
                     className="w-full h-11 rounded-lg border border-slate-300 pl-10 pr-3.5 text-sm font-mono-num text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
                   />
                   <button
